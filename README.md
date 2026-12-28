@@ -11,10 +11,6 @@ A cross-agent skill (Antigravity, Claude Code, Codex, Cursor, etc.) and npm CLI 
 
 *Silent preview generated from **BESTie — Love Options** (`123 BPM`, `librosa` MIR engine, `synthwave` theme, Hard 4K mode).*
 
-Want to hear audio-synced gameplay? Watch the 18-second 720p capture with an original royalty-free 128 BPM synthwave track (`Neon Horizon`, `cyberpunk` theme):
-
-- [demo/demo.mp4](demo/demo.mp4)
-
 ## Install as an Agent Skill
 
 ```bash
