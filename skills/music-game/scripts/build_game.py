@@ -212,10 +212,16 @@ def build_game_html(
         audio_src = audio_file.name
 
     page_title = html_escape.escape(f"{beatmap.get('title', 'Music Game')} — Rhythm Game", quote=True)
+    bundled_themes = {key: dict(val) for key, val in THEMES.items()}
+    if custom_theme:
+        bundled_themes[theme_name] = dict(theme)
+
     replacements = {
         "__PAGE_TITLE__": page_title,
         "__BEATMAP_JSON__": safe_inline_json(beatmap),
         "__THEME_JSON__": safe_inline_json(theme),
+        "__THEME_KEY_JSON__": safe_inline_json(theme_name),
+        "__THEMES_JSON__": safe_inline_json(bundled_themes),
         "__KEYS_JSON__": safe_inline_json(validated_keys),
         "__AUDIO_DATA_URI__": safe_inline_json(audio_src),
     }
