@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "librosa>=0.10",
+#   "numpy>=1.24",
+#   "soundfile>=0.12",
+# ]
+# ///
+"""MIR beatmap generator with librosa primary engine and zero-dep NumPy+ffmpeg fallback."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+import sys
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+SAMPLE_RATE = 22050
+HOP_LENGTH = 512
+FFT_SIZE = 2048
+MIN_LANES = 4
+MAX_LANES = 7
+ENERGY_BUCKETS = 120
+MIN_HOLD_S = 0.28
+MAX_HOLD_S = 2.40
+HOLD_RELEASE_BUFFER_S = 0.14
+QUANTIZE_WINDOW_S = 0.022
+START_BUFFER_S = 1.20
+END_BUFFER_S = 0.60
+
+
+@dataclass(frozen=True)
+class DifficultyProfile:
+    key: str
+    label: str
+    min_global_gap_s: float
+    min_lane_gap_s: float
+    strength_percentile: float
+    max_chord_size: int
+    chord_strength_threshold: float
+    hold_probability_threshold: float
+    max_same_lane_streak: int
+
+
+DIFFICULTY_PROFILES: tuple[DifficultyProfile, ...] = (
+    DifficultyProfile("easy", "Easy", 0.34, 0.42, 62.0, 1, 1.01, 0.86, 1),
+    DifficultyProfile("normal", "Normal", 0.21, 0.28, 42.0, 2, 0.84, 0.78, 2),
+    DifficultyProfile("hard", "Hard", 0.13, 0.19, 24.0, 2, 0.68, 0.70, 2),
+    DifficultyProfile("insane", "Insane", 0.085, 0.12, 10.0, 3, 0.56, 0.62, 3),
+)
+
+
+@dataclass(frozen=True)
+class OnsetEvent:
+    time_s: float
+    strength: float
+    band_energies: tuple[float, float, float, float]
+    sustain_s: float
+
+
+def _load_pcm_wav_stdlib(audio_path: Path, target_sr: int) -> tuple[np.ndarray, int]:
+    with wave.open(str(audio_path), "rb") as wf:
+        sr = wf.getframerate()
+        channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        raw = wf.readframes(wf.getnframes())
+
+    if sampwidth == 2:
+        data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sampwidth == 1:
+        data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    else:
+        raise RuntimeError(f"Unsupported WAV sample width: {sampwidth}")
+
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+
+    if sr != target_sr and len(data) > 1:
+        new_len = max(1, int(round(len(data) * target_sr / sr)))
+        old_idx = np.linspace(0.0, len(data) - 1, num=len(data), dtype=np.float32)
+        new_idx = np.linspace(0.0, len(data) - 1, num=new_len, dtype=np.float32)
+        data = np.interp(new_idx, old_idx, data).astype(np.float32)
+        sr = target_sr
+
+    return data, sr
+
+
+def _load_pcm_ffmpeg(audio_path: Path, target_sr: int) -> tuple[np.ndarray, int]:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        if audio_path.suffix.lower() == ".wav":
+            return _load_pcm_wav_stdlib(audio_path, target_sr)
+        raise RuntimeError("ffmpeg is required to decode non-WAV audio when librosa is unavailable.")
+
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-v",
+            "error",
+            "-i",
+            str(audio_path),
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "-ac",
+            "1",
+            "-ar",
+            str(target_sr),
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg decode failed: {proc.stderr.decode('utf-8', errors='replace').strip()}")
+
+    samples = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    if samples.size == 0:
+        raise RuntimeError(f"Decoded audio is empty: {audio_path}")
+    return samples, target_sr
+
+
+def _compute_energy_curve(y: np.ndarray, buckets: int = ENERGY_BUCKETS) -> list[float]:
+    if y.size == 0:
+        return [0.0] * buckets
+    chunk_size = max(1, y.size // buckets)
+    values: list[float] = []
+    for idx in range(buckets):
+        start = idx * chunk_size
+        end = y.size if idx == buckets - 1 else min(y.size, start + chunk_size)
+        chunk = y[start:end]
+        rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
+        values.append(rms)
+    peak = max(values) or 1.0
+    return [round(v / peak, 3) for v in values]
+
+
+def _normalize_bpm(raw_bpm: float) -> float:
+    bpm = float(raw_bpm)
+    if not math.isfinite(bpm) or bpm <= 0.0:
+        return 120.0
+    while bpm < 75.0:
+        bpm *= 2.0
+    while bpm > 195.0:
+        bpm /= 2.0
+    return round(bpm, 1)
+
+
+def _estimate_sustain_seconds(rms_frames: np.ndarray, frame_idx: int, frame_dt: float) -> float:
+    """Measure how long harmonic/RMS energy stays elevated after an onset for hold-note candidates."""
+    if frame_idx >= len(rms_frames) - 2:
+        return 0.0
+    baseline = float(rms_frames[frame_idx])
+    if baseline < 0.18:
+        return 0.0
+    floor = baseline * 0.52
+    max_frames = int(MAX_HOLD_S / frame_dt)
+    held = 0
+    for offset in range(1, min(max_frames, len(rms_frames) - frame_idx)):
+        if float(rms_frames[frame_idx + offset]) >= floor:
+            held += 1
+        else:
+            break
+    dur = held * frame_dt
+    return round(dur, 3) if dur >= MIN_HOLD_S else 0.0
+
+
+def _analyze_with_librosa(audio_path: Path) -> tuple[float, float, list[float], list[OnsetEvent], float]:
+    import librosa  # type: ignore[import-not-found]
+
+    y, sr = librosa.load(str(audio_path), sr=SAMPLE_RATE, mono=True)
+    duration = float(len(y) / sr)
+    energy_curve = _compute_energy_curve(y)
+
+    y_harm, y_perc = librosa.effects.hpss(y)
+    onset_env = librosa.onset.onset_strength(y=y_perc, sr=sr, hop_length=HOP_LENGTH)
+    mel_onset = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP_LENGTH)
+    combined_env = 0.65 * onset_env + 0.35 * mel_onset
+
+    tempo_est, beat_frames = librosa.beat.beat_track(
+        onset_envelope=combined_env,
+        sr=sr,
+        hop_length=HOP_LENGTH,
+    )
+    tempo_val = float(np.atleast_1d(tempo_est)[0]) if tempo_est is not None else 120.0
+    bpm = _normalize_bpm(tempo_val)
+    first_beat_s = float(librosa.frames_to_time(beat_frames[0], sr=sr, hop_length=HOP_LENGTH)) if len(beat_frames) else 0.0
+
+    onset_frames = librosa.onset.onset_detect(
+        onset_envelope=combined_env,
+        sr=sr,
+        hop_length=HOP_LENGTH,
+        backtrack=True,
+        pre_max=2,
+        post_max=2,
+        pre_avg=3,
+        post_avg=3,
+        delta=0.05,
+        wait=2,
+    )
+
+    stft_mag = np.abs(librosa.stft(y, n_fft=FFT_SIZE, hop_length=HOP_LENGTH))
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=FFT_SIZE)
+    harm_rms = librosa.feature.rms(y=y_harm, frame_length=FFT_SIZE, hop_length=HOP_LENGTH)[0]
+    harm_rms_norm = harm_rms / (float(np.max(harm_rms)) or 1.0)
+
+    env_peak = float(np.max(combined_env)) or 1.0
+    frame_dt = HOP_LENGTH / float(sr)
+
+    events = _extract_onset_events(
+        onset_frames=onset_frames,
+        onset_strength=combined_env / env_peak,
+        stft_mag=stft_mag,
+        freqs=freqs,
+        harm_rms_norm=harm_rms_norm,
+        frame_dt=frame_dt,
+        duration=duration,
+    )
+    return duration, bpm, energy_curve, events, first_beat_s
+
+
+def _analyze_with_numpy(audio_path: Path) -> tuple[float, float, list[float], list[OnsetEvent], float]:
+    y, sr = _load_pcm_ffmpeg(audio_path, SAMPLE_RATE)
+    duration = float(len(y) / sr)
+    energy_curve = _compute_energy_curve(y)
+
+    if len(y) < FFT_SIZE:
+        return duration, 120.0, energy_curve, [], 0.0
+
+    num_frames = 1 + (len(y) - FFT_SIZE) // HOP_LENGTH
+    window = np.hanning(FFT_SIZE).astype(np.float32)
+    strides = (y.strides[0] * HOP_LENGTH, y.strides[0])
+    frames = np.lib.stride_tricks.as_strided(y, shape=(num_frames, FFT_SIZE), strides=strides)
+    spectrum = np.abs(np.fft.rfft(frames * window, axis=1)).T  # shape: (freq_bins, num_frames)
+    freqs = np.fft.rfftfreq(FFT_SIZE, d=1.0 / sr)
+
+    log_spec = np.log1p(10.0 * spectrum)
+    diff = np.maximum(0.0, np.diff(log_spec, axis=1, prepend=log_spec[:, :1]))
+    flux = diff.mean(axis=0)
+
+    # Local adaptive thresholding via moving average
+    win = 11
+    kernel = np.ones(win, dtype=np.float32) / win
+    local_mean = np.convolve(flux, kernel, mode="same")
+    onset_env = np.maximum(0.0, flux - local_mean * 0.9)
+    env_peak = float(np.max(onset_env)) or 1.0
+    norm_env = onset_env / env_peak
+
+    # Pick local maxima
+    onset_frames_list: list[int] = []
+    min_wait = 2
+    last_frame = -min_wait
+    for idx in range(2, len(norm_env) - 2):
+        val = float(norm_env[idx])
+        if val < 0.08:
+            continue
+        if val >= float(np.max(norm_env[idx - 2 : idx + 3])) and idx - last_frame >= min_wait:
+            onset_frames_list.append(idx)
+            last_frame = idx
+
+    frame_dt = HOP_LENGTH / float(sr)
+    bpm = _estimate_bpm_autocorr(norm_env, frame_dt)
+    first_beat_s = float(onset_frames_list[0] * frame_dt) if onset_frames_list else 0.0
+
+    frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+    harm_rms_norm = frame_rms / (float(np.max(frame_rms)) or 1.0)
+
+    events = _extract_onset_events(
+        onset_frames=np.array(onset_frames_list, dtype=np.int64),
+        onset_strength=norm_env,
+        stft_mag=spectrum,
+        freqs=freqs,
+        harm_rms_norm=harm_rms_norm,
+        frame_dt=frame_dt,
+        duration=duration,
+    )
+    return duration, bpm, energy_curve, events, first_beat_s
+
+
+def _estimate_bpm_autocorr(onset_env: np.ndarray, frame_dt: float) -> float:
+    if len(onset_env) < 32:
+        return 120.0
+    # Lightly smooth spiky onsets so non-integer beat periods correlate cleanly across frames
+    smooth = np.convolve(onset_env, np.array([0.25, 0.5, 0.25], dtype=np.float32), mode="same")
+    centered = smooth - float(np.mean(smooth))
+    if float(np.std(centered)) < 1e-6:
+        return 120.0
+
+    n = len(centered)
+    raw_corr = np.correlate(centered, centered, mode="full")[n - 1 :]
+    corr = raw_corr / np.arange(n, 0, -1, dtype=np.float32)
+
+    def interp_corr(lag_f: float) -> float:
+        if lag_f <= 0.0 or lag_f >= n - 1:
+            return 0.0
+        lo = int(lag_f)
+        frac = lag_f - lo
+        return float(corr[lo] * (1.0 - frac) + corr[lo + 1] * frac)
+
+    best_bpm = 120.0
+    best_score = -1e9
+    for bpm_x2 in range(150, 391):  # 75.0 to 195.0 BPM in 0.5 BPM increments
+        bpm_cand = bpm_x2 * 0.5
+        lag_f = (60.0 / bpm_cand) / frame_dt
+        score = interp_corr(lag_f) + 0.65 * interp_corr(2.0 * lag_f) + 0.35 * interp_corr(4.0 * lag_f)
+        prior = math.exp(-0.5 * (math.log2(bpm_cand / 120.0) / 0.8) ** 2)
+        weighted = score * prior
+        if weighted > best_score:
+            best_score = weighted
+            best_bpm = bpm_cand
+
+    return _normalize_bpm(best_bpm)
+
+
+def _extract_onset_events(
+    *,
+    onset_frames: np.ndarray,
+    onset_strength: np.ndarray,
+    stft_mag: np.ndarray,
+    freqs: np.ndarray,
+    harm_rms_norm: np.ndarray,
+    frame_dt: float,
+    duration: float,
+) -> list[OnsetEvent]:
+    band_masks = (
+        (freqs >= 20) & (freqs < 220),     # Bass / Kick
+        (freqs >= 220) & (freqs < 900),    # Low-mid / Snare / Melody body
+        (freqs >= 900) & (freqs < 3000),   # Vocals / Lead synth
+        (freqs >= 3000) & (freqs <= 11025),  # Hi-hats / Sparkle
+    )
+    band_totals = np.array(
+        [float(np.mean(stft_mag[mask])) if np.any(mask) else 1.0 for mask in band_masks],
+        dtype=np.float32,
+    )
+    band_totals = np.where(band_totals > 1e-6, band_totals, 1.0)
+
+    events: list[OnsetEvent] = []
+    max_time = max(0.0, duration - END_BUFFER_S)
+    num_spec_frames = stft_mag.shape[1]
+
+    for raw_frame in onset_frames:
+        frame = int(raw_frame)
+        t_s = frame * frame_dt
+        if t_s < START_BUFFER_S or t_s > max_time:
+            continue
+        spec_idx = min(frame, num_spec_frames - 1)
+        strength = float(onset_strength[min(frame, len(onset_strength) - 1)])
+        energies = tuple(
+            float(np.mean(stft_mag[mask, spec_idx]) / band_totals[i]) if np.any(mask) else 0.0
+            for i, mask in enumerate(band_masks)
+        )
+        sustain = _estimate_sustain_seconds(harm_rms_norm, min(frame, len(harm_rms_norm) - 1), frame_dt)
+        events.append(
+            OnsetEvent(
+                time_s=round(t_s, 3),
+                strength=round(min(1.0, max(0.0, strength)), 3),
+                band_energies=(energies[0], energies[1], energies[2], energies[3]),
+                sustain_s=sustain,
+            )
+        )
+    return events
+
+
+def _soft_quantize(t_s: float, bpm: float, phase_s: float) -> float:
+    sixteenth = (60.0 / bpm) / 4.0
+    if sixteenth <= 0.0:
+        return t_s
+    step = round((t_s - phase_s) / sixteenth)
+    snapped = phase_s + step * sixteenth
+    if abs(snapped - t_s) <= QUANTIZE_WINDOW_S and snapped >= START_BUFFER_S:
+        return round(snapped, 3)
+    return round(t_s, 3)
+
+
+def _lane_order_for_band(dominant_band: int, lanes: int, flip_parity: int) -> list[int]:
+    """Map frequency bands to ergonomic lane preferences (bass -> outer, vocals -> inner)."""
+    if lanes == 4:
+        table = (
+            [0, 3, 1, 2] if flip_parity == 0 else [3, 0, 2, 1],
+            [1, 2, 0, 3] if flip_parity == 0 else [2, 1, 3, 0],
+            [2, 1, 3, 0] if flip_parity == 0 else [1, 2, 0, 3],
+            [3, 0, 2, 1] if flip_parity == 0 else [0, 3, 1, 2],
+        )
+        return table[dominant_band]
+
+    base_pos = int(round((dominant_band / 3.0) * (lanes - 1)))
+    if flip_parity == 1:
+        base_pos = (lanes - 1) - base_pos
+    return sorted(range(lanes), key=lambda lane: (abs(lane - base_pos), (lane + flip_parity) % lanes))
+
+
+def _build_difficulty_chart(
+    events: list[OnsetEvent],
+    profile: DifficultyProfile,
+    lanes: int,
+    bpm: float,
+    phase_s: float,
+    duration: float,
+) -> dict[str, Any]:
+    if not events:
+        return {"label": profile.label, "rating": 1.0, "noteCount": 0, "notes": []}
+
+    strengths = np.array([e.strength for e in events], dtype=np.float32)
+    threshold = float(np.percentile(strengths, profile.strength_percentile))
+
+    notes: list[dict[str, Any]] = []
+    lane_free_at = [0.0] * lanes
+    last_global_t = -10.0
+    last_lane = -1
+    same_lane_streak = 0
+    parity = 0
+
+    for ev in events:
+        if ev.strength < threshold:
+            continue
+        t_s = _soft_quantize(ev.time_s, bpm, phase_s)
+        if t_s - last_global_t < profile.min_global_gap_s:
+            continue
+
+        dominant_band = int(np.argmax(ev.band_energies))
+        preferred_lanes = _lane_order_for_band(dominant_band, lanes, parity % 2)
+
+        available = [lane for lane in preferred_lanes if t_s >= lane_free_at[lane]]
+        if not available:
+            continue
+
+        chosen_lane = available[0]
+        if chosen_lane == last_lane and same_lane_streak >= profile.max_same_lane_streak and len(available) > 1:
+            chosen_lane = available[1]
+
+        # Determine chord count for strong accents
+        chord_lanes = [chosen_lane]
+        if profile.max_chord_size >= 2 and ev.strength >= profile.chord_strength_threshold:
+            extra_needed = 1 if (profile.max_chord_size == 2 or ev.strength < 0.92) else 2
+            for candidate in available:
+                if candidate not in chord_lanes:
+                    chord_lanes.append(candidate)
+                if len(chord_lanes) >= 1 + extra_needed:
+                    break
+
+        is_hold = (
+            len(chord_lanes) == 1
+            and ev.sustain_s >= MIN_HOLD_S
+            and ev.strength >= profile.hold_probability_threshold
+            and (t_s + ev.sustain_s) < (duration - END_BUFFER_S)
+        )
+        hold_dur = min(ev.sustain_s, MAX_HOLD_S) if is_hold else 0.0
+
+        for lane in sorted(chord_lanes):
+            notes.append(
+                {
+                    "t": round(t_s, 3),
+                    "lane": lane,
+                    "dur": round(hold_dur, 3) if hold_dur > 0.0 else 0.0,
+                    "type": "hold" if hold_dur > 0.0 else "tap",
+                    "strength": ev.strength,
+                }
+            )
+            if hold_dur > 0.0:
+                lane_free_at[lane] = t_s + hold_dur + HOLD_RELEASE_BUFFER_S
+            else:
+                lane_free_at[lane] = t_s + profile.min_lane_gap_s
+
+        if chosen_lane == last_lane:
+            same_lane_streak += 1
+        else:
+            last_lane = chosen_lane
+            same_lane_streak = 1
+
+        last_global_t = t_s
+        parity += 1
+
+    notes.sort(key=lambda item: (item["t"], item["lane"]))
+    nps = len(notes) / max(1.0, duration)
+    rating = round(min(10.0, max(1.0, nps * 1.45)), 1)
+    return {
+        "label": profile.label,
+        "rating": rating,
+        "noteCount": len(notes),
+        "notes": notes,
+    }
+
+
+def _select_engine(requested: str) -> str:
+    if requested not in {"auto", "librosa", "numpy"}:
+        raise ValueError(f"Unsupported engine '{requested}'. Use auto, librosa, or numpy.")
+    if requested == "numpy":
+        return "numpy"
+    try:
+        import librosa  # noqa: F401
+        return "librosa"
+    except ImportError:
+        if requested == "librosa":
+            raise RuntimeError(
+                "librosa is not installed. Run with `uv run skills/music-game/scripts/generate_game.py ...` "
+                "or install via `pip install librosa soundfile`, or pass `--engine numpy`."
+            )
+        return "numpy"
+
+
+def analyze_audio_to_beatmap(
+    *,
+    audio_path: str | Path,
+    title: str = "Untitled Track",
+    artist: str = "Unknown Artist",
+    source: str = "local",
+    lanes: int = 4,
+    offset_ms: int = 0,
+    engine: str = "auto",
+) -> dict[str, Any]:
+    """Analyze audio into a 4-difficulty rhythm game beatmap dictionary."""
+    if not (MIN_LANES <= lanes <= MAX_LANES):
+        raise ValueError(f"Lane count must be between {MIN_LANES} and {MAX_LANES}, got {lanes}.")
+
+    path = Path(audio_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Audio file not found: {path}")
+
+    active_engine = _select_engine(engine)
+    if active_engine == "librosa":
+        duration, bpm, energy_curve, events, phase_s = _analyze_with_librosa(path)
+    else:
+        duration, bpm, energy_curve, events, phase_s = _analyze_with_numpy(path)
+
+    difficulties = {
+        profile.key: _build_difficulty_chart(events, profile, lanes, bpm, phase_s, duration)
+        for profile in DIFFICULTY_PROFILES
+    }
+
+    return {
+        "version": 1,
+        "title": title,
+        "artist": artist,
+        "source": source,
+        "duration": round(duration, 3),
+        "bpm": bpm,
+        "lanes": lanes,
+        "engine": active_engine,
+        "offsetMs": int(offset_ms),
+        "energyCurve": energy_curve,
+        "difficulties": difficulties,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Generate a multi-difficulty JSON beatmap from an audio file.")
+    parser.add_argument("audio_path", help="Path to audio file")
+    parser.add_argument("--out", required=True, help="Output beatmap JSON path")
+    parser.add_argument("--title", default="Untitled Track", help="Song title")
+    parser.add_argument("--artist", default="Unknown Artist", help="Artist name")
+    parser.add_argument("--source", default="local", help="Audio source label")
+    parser.add_argument("--lanes", type=int, default=4, help="Lane count (4-7)")
+    parser.add_argument("--offset-ms", type=int, default=0, help="Audio offset in milliseconds")
+    parser.add_argument("--engine", choices=("auto", "librosa", "numpy"), default="auto", help="MIR backend")
+    args = parser.parse_args(argv)
+
+    chart = analyze_audio_to_beatmap(
+        audio_path=args.audio_path,
+        title=args.title,
+        artist=args.artist,
+        source=args.source,
+        lanes=args.lanes,
+        offset_ms=args.offset_ms,
+        engine=args.engine,
+    )
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(chart, indent=2), encoding="utf-8")
+    summary = {k: v["noteCount"] for k, v in chart["difficulties"].items()}
+    print(f"Beatmap saved to {out_path} (engine={chart['engine']}, bpm={chart['bpm']}, notes={summary})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
