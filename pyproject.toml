@@ -1,0 +1,24 @@
+[project]
+name = "music-game-skill"
+version = "0.1.0"
+description = "Cross-agent skill that turns any song into a playable single-file HTML rhythm game"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+mir = [
+    "librosa>=0.10",
+    "soundfile>=0.12",
+]
+youtube = [
+    "yt-dlp>=2024.12",
+]
+all = [
+    "librosa>=0.10",
+    "soundfile>=0.12",
+    "yt-dlp>=2024.12",
+]
