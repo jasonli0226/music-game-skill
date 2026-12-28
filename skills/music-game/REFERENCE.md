@@ -61,7 +61,7 @@
 | 6K | `S`, `D`, `F`, `J`, `K`, `L` |
 | 7K | `S`, `D`, `F`, `Space`, `J`, `K`, `L` |
 
-In-game shortcuts: `Space`/`Enter` start, `Esc` pause, `R` restart. Click any keycap on the start menu to rebind lanes (saved in `localStorage`) or click **Reset Keys** to restore defaults. Touch/mouse taps on lanes also work.
+In-game shortcuts: `Space`/`Enter` start, `Esc` pause, `R` restart. Click any keycap on the start menu to rebind lanes (saved in `localStorage`) or click **Reset Keys** to restore defaults. Switch between all 5 color palettes live from the **Theme** dropdown, or toggle **Reduced Motion** (auto-enabled when OS `prefers-reduced-motion: reduce` is set). Touch/mouse taps on lanes also work.
 
 ## Scoring & Timing Economy
 
