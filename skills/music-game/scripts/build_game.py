@@ -135,6 +135,19 @@ def _encode_audio_data_uri(audio_path: Path, compress_audio: bool) -> str:
     return f"data:{mime};base64,{encoded}"
 
 
+def validate_custom_keys(custom_keys: list[str] | None, lanes: int) -> list[str] | None:
+    """Validate optional custom key labels match lane count and contain no duplicates."""
+    if custom_keys is None:
+        return None
+    cleaned = [k.strip() for k in custom_keys if k.strip()]
+    if len(cleaned) != lanes:
+        raise ValueError(f"Expected {lanes} custom keys for {lanes} lanes, got {len(cleaned)}: {cleaned}")
+    normalized = [k.upper() for k in cleaned]
+    if len(set(normalized)) != lanes:
+        raise ValueError(f"Custom keys must be unique, got duplicates: {cleaned}")
+    return normalized
+
+
 def build_game_html(
     *,
     audio_path: str | Path,
@@ -142,14 +155,18 @@ def build_game_html(
     output_path: str | Path,
     theme_name: str = "cyberpunk",
     custom_theme: dict[str, Any] | None = None,
+    custom_keys: list[str] | None = None,
     embed_audio: bool = True,
     compress_audio: bool = True,
     template_path: str | Path = DEFAULT_TEMPLATE,
 ) -> Path:
-    """Inject beatmap, audio, and theme into the HTML template and write the output file."""
+    """Inject beatmap, audio, theme, and optional custom keys into the HTML template."""
     if theme_name not in THEMES:
         available = ", ".join(sorted(THEMES.keys()))
         raise ValueError(f"Unknown theme '{theme_name}'. Available themes: {available}")
+
+    lanes = int(beatmap.get("lanes", 4))
+    validated_keys = validate_custom_keys(custom_keys, lanes)
 
     theme = dict(THEMES[theme_name])
     if custom_theme:
@@ -173,6 +190,7 @@ def build_game_html(
     rendered = rendered.replace("__PAGE_TITLE__", page_title)
     rendered = rendered.replace("__BEATMAP_JSON__", safe_inline_json(beatmap))
     rendered = rendered.replace("__THEME_JSON__", safe_inline_json(theme))
+    rendered = rendered.replace("__KEYS_JSON__", safe_inline_json(validated_keys))
     rendered = rendered.replace("__AUDIO_DATA_URI__", safe_inline_json(audio_src))
 
     out = Path(output_path)
@@ -187,16 +205,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--beatmap", required=True, help="Beatmap JSON path")
     parser.add_argument("--out", required=True, help="Output HTML file path")
     parser.add_argument("--theme", default="cyberpunk", choices=sorted(THEMES.keys()), help="Visual theme preset")
+    parser.add_argument("--keys", help="Comma-separated lane keys (e.g. A,S,K,L)")
     parser.add_argument("--no-embed", action="store_true", help="Reference audio by filename instead of Base64")
     parser.add_argument("--no-compress", action="store_true", help="Skip MP3 compression when embedding audio")
     args = parser.parse_args(argv)
 
     beatmap = json.loads(Path(args.beatmap).read_text(encoding="utf-8"))
+    custom_keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
     out = build_game_html(
         audio_path=args.audio,
         beatmap=beatmap,
         output_path=args.out,
         theme_name=args.theme,
+        custom_keys=custom_keys,
         embed_audio=not args.no_embed,
         compress_audio=not args.no_compress,
     )

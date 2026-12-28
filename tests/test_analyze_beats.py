@@ -142,6 +142,22 @@ class TestAnalyzeBeats(unittest.TestCase):
             for note in chart_6k["difficulties"]["normal"]["notes"]:
                 self.assertIn(note["lane"], range(6))
 
+    def test_sustained_phrases_produce_hold_notes_without_spam(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "sustained_song.wav"
+            synthesize_test_song(wav, bpm=120.0, duration_s=16.0)
+            chart = analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=4, engine="numpy")
+
+            for key in ("easy", "normal", "hard", "insane"):
+                notes = chart["difficulties"][key]["notes"]
+                holds = [n for n in notes if n["type"] == "hold"]
+                self.assertGreaterEqual(len(holds), 1, f"Expected hold notes in {key} difficulty")
+                self.assertLessEqual(
+                    len(holds) / max(1, len(notes)),
+                    0.35,
+                    f"Too many hold notes in {key}: {len(holds)}/{len(notes)}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

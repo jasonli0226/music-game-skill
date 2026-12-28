@@ -1,6 +1,6 @@
 ---
 name: music-game
-description: Turn any local audio file or song name into a playable single-file HTML keyboard rhythm game with auto-generated multi-difficulty beatmaps, live FFT visuals, practice mode, and a chart editor. Use when the user asks to make a music game, rhythm game, beatmap, or playable keyboard game from a song or MP3/WAV file, or says they are bored and want to play a song.
+description: Turn any local audio file or song name into a playable single-file HTML keyboard rhythm game with auto-generated multi-difficulty beatmaps, hold notes, custom keybindings, live FFT visuals, and practice mode. Use when the user asks to make a music game, rhythm game, beatmap, or playable keyboard game from a song or MP3/WAV file, or says they are bored and want to play a song.
 license: MIT
 ---
 
@@ -16,6 +16,7 @@ Generate a self-contained, double-click-playable HTML5 keyboard rhythm game (4Kâ
 
 2. **Pick options matching the song's vibe**
    - `--lanes`: `4` (default `D F J K` + arrows), `5`, `6`, or `7`.
+   - `--keys`: optional comma-separated custom keys (e.g. `--keys "A,S,K,L"`). Players can also click any keycap on the menu to rebind in-browser.
    - `--theme`: pick the best fit (`cyberpunk`, `synthwave`, `arcade`, `midnight`, `solar`).
 
 3. **Run the generator**
@@ -31,7 +32,7 @@ Generate a self-contained, double-click-playable HTML5 keyboard rhythm game (4Kâ
 
 4. **Deliver & play**
    - Report the generated `.html` file path, detected BPM, MIR engine used, and note counts across Easy / Normal / Hard / Insane.
-   - Remind the user they can open the single `.html` file directly in any browser (no server needed) and play with `D F J K` (or Arrow keys), adjust scroll speed / audio offset, or press `E` to tweak notes in the built-in chart editor.
+   - Remind the user they can open the single `.html` file directly in any browser (no server needed) and play with `D F J K` (or Arrow keys), click any keycap on the menu to rebind keys, and adjust scroll speed or audio offset.
 
 ## Reference
 

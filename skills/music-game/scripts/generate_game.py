@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", help="Override song title")
     parser.add_argument("--artist", help="Override artist name")
     parser.add_argument("--lanes", type=int, default=4, choices=(4, 5, 6, 7), help="Number of keyboard lanes")
+    parser.add_argument("--keys", help="Comma-separated custom lane keys (e.g. A,S,K,L)")
     parser.add_argument("--theme", default="cyberpunk", choices=sorted(THEMES.keys()), help="Visual theme preset")
     parser.add_argument("--offset-ms", type=int, default=0, help="Initial audio offset in ms")
     parser.add_argument("--engine", choices=("auto", "librosa", "numpy"), default="auto", help="MIR analysis engine")
@@ -72,12 +73,14 @@ def main(argv: list[str] | None = None) -> int:
         bm_path.parent.mkdir(parents=True, exist_ok=True)
         bm_path.write_text(json.dumps(beatmap, indent=2), encoding="utf-8")
 
+    custom_keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
     out_path = Path(args.out) if args.out else Path(f"{meta.slug}-game.html")
     built = build_game_html(
         audio_path=meta.audio_path,
         beatmap=beatmap,
         output_path=out_path,
         theme_name=args.theme,
+        custom_keys=custom_keys,
         embed_audio=not args.no_embed,
     )
 

@@ -17,6 +17,7 @@
 | `--song <query>` | — | Song search query or URL (requires `yt-dlp` + `ffmpeg`) |
 | `--out <path>` | `./<slug>-game.html` | Output HTML path |
 | `--lanes <4\|5\|6\|7>` | `4` | Keyboard lane count |
+| `--keys <A,S,K,L>` | — | Custom default lane keybindings (must match lane count) |
 | `--theme <preset>` | `cyberpunk` | `cyberpunk`, `synthwave`, `arcade`, `midnight`, `solar` |
 | `--offset-ms <int>` | `0` | Initial audio timing offset in milliseconds |
 | `--engine <auto\|librosa\|numpy>` | `auto` | Force MIR backend |
@@ -60,7 +61,7 @@
 | 6K | `S`, `D`, `F`, `J`, `K`, `L` |
 | 7K | `S`, `D`, `F`, `Space`, `J`, `K`, `L` |
 
-In-game shortcuts: `Space`/`Enter` start, `Esc` pause, `R` restart, `E` toggle chart editor. Touch/mouse taps on lanes also work.
+In-game shortcuts: `Space`/`Enter` start, `Esc` pause, `R` restart. Click any keycap on the start menu to rebind lanes (saved in `localStorage`) or click **Reset Keys** to restore defaults. Touch/mouse taps on lanes also work.
 
 ## Troubleshooting
 
