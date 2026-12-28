@@ -24,15 +24,23 @@
     "LICENSE"
   ],
   "keywords": [
-    "agent-skill",
-    "antigravity",
-    "claude-code",
+    "pi-package",
+    "pi-skill",
+    "agent-skills",
+    "ai-agents",
     "rhythm-game",
     "music-game",
     "beatmap",
     "librosa",
+    "html5-canvas",
     "skills"
   ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ],
+    "image": "https://raw.githubusercontent.com/jasonli0226/music-game-skill/main/demo/love-option-preview.gif"
+  },
   "engines": {
     "node": ">=18.0.0"
   },
