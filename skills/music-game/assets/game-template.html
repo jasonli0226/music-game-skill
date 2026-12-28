@@ -1051,7 +1051,11 @@
       ctx.lineTo(g.left + g.hw, g.hitY);
       ctx.stroke();
 
-      // Notes
+      // Notes (clipped cleanly below the top HUD bar)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(g.left, 66, g.hw, g.h - 66);
+      ctx.clip();
       const noteH = 18;
       for (const note of state.notes) {
         if (note.judged && note.type === "tap") continue;
@@ -1085,6 +1089,7 @@
           ctx.fillRect(lx + 12, drawY - 3, g.laneW - 24, 4);
         }
       }
+      ctx.restore();
 
       // Lane keycaps below receptor
       for (let i = 0; i < state.lanes; i++) {

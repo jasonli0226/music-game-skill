@@ -40,12 +40,23 @@ def sanitize_slug(text: str) -> str:
 
 
 def parse_artist_title(raw_name: str) -> tuple[str, str]:
-    """Split 'Artist - Title' strings; fall back to ('Unknown Artist', raw_name)."""
-    cleaned = re.sub(r"\s*[\[(](official\s*(music\s*)?video|audio|lyrics?|hd|4k)[\])]", "", raw_name, flags=re.IGNORECASE)
-    cleaned = cleaned.strip()
-    if " - " in cleaned:
-        artist, title = cleaned.split(" - ", 1)
-        return artist.strip() or "Unknown Artist", title.strip() or cleaned
+    """Split 'Artist - Title' or 'Artist _ Title' strings; fall back to ('Unknown Artist', raw_name)."""
+    cleaned = re.sub(
+        r"^\s*[\[(](?:mv|official\s*(?:music\s*)?video|audio|pv)[\])]\s*",
+        "",
+        raw_name,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\s*[\[(](official\s*(music\s*)?video|mv|audio|lyrics?|hd|4k)[\])]",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+    for sep in (" - ", " _ ", " – ", " — "):
+        if sep in cleaned:
+            artist, title = cleaned.split(sep, 1)
+            return artist.strip() or "Unknown Artist", title.strip() or cleaned
     return "Unknown Artist", cleaned or "Untitled Track"
 
 

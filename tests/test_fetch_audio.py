@@ -31,6 +31,12 @@ class TestFetchAudio(unittest.TestCase):
         self.assertEqual(fetch_audio.sanitize_slug("Daft Punk - One More Time!!"), "daft-punk-one-more-time")
         self.assertEqual(fetch_audio.sanitize_slug("   "), "untitled-track")
 
+    def test_parse_artist_title_handles_mv_tags_and_underscore_separator(self) -> None:
+        self.assertEqual(
+            fetch_audio.parse_artist_title("[MV] BESTie _ Love Options (Official Video)"),
+            ("BESTie", "Love Options"),
+        )
+
     def test_resolve_local_file_success(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             wav = Path(tmp) / "My Track - Demo.wav"
