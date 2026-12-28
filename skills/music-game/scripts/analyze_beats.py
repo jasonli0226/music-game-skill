@@ -46,16 +46,18 @@ class DifficultyProfile:
     min_lane_gap_s: float
     strength_percentile: float
     max_chord_size: int
-    chord_strength_threshold: float
-    hold_probability_threshold: float
+    chord_percentile: float
+    hold_sustain_percentile: float
+    max_hold_ratio: float
+    min_hold_spacing_s: float
     max_same_lane_streak: int
 
 
 DIFFICULTY_PROFILES: tuple[DifficultyProfile, ...] = (
-    DifficultyProfile("easy", "Easy", 0.34, 0.42, 62.0, 1, 1.01, 0.86, 1),
-    DifficultyProfile("normal", "Normal", 0.21, 0.28, 42.0, 2, 0.84, 0.78, 2),
-    DifficultyProfile("hard", "Hard", 0.13, 0.19, 24.0, 2, 0.68, 0.70, 2),
-    DifficultyProfile("insane", "Insane", 0.085, 0.12, 10.0, 3, 0.56, 0.62, 3),
+    DifficultyProfile("easy", "Easy", 0.34, 0.42, 62.0, 1, 101.0, 74.0, 0.14, 2.0, 1),
+    DifficultyProfile("normal", "Normal", 0.21, 0.28, 42.0, 2, 92.0, 72.0, 0.15, 1.5, 2),
+    DifficultyProfile("hard", "Hard", 0.13, 0.19, 24.0, 2, 86.0, 70.0, 0.16, 1.15, 2),
+    DifficultyProfile("insane", "Insane", 0.085, 0.12, 10.0, 3, 80.0, 68.0, 0.16, 0.85, 3),
 )
 
 
@@ -163,7 +165,7 @@ def _estimate_sustain_seconds(rms_frames: np.ndarray, frame_idx: int, frame_dt: 
     baseline = float(rms_frames[frame_idx])
     if baseline < 0.18:
         return 0.0
-    floor = baseline * 0.52
+    floor = baseline * 0.72
     max_frames = int(MAX_HOLD_S / frame_dt)
     held = 0
     for offset in range(1, min(max_frames, len(rms_frames) - frame_idx)):
@@ -410,15 +412,34 @@ def _build_difficulty_chart(
     if not events:
         return {"label": profile.label, "rating": 1.0, "noteCount": 0, "notes": []}
 
-    strengths = np.array([e.strength for e in events], dtype=np.float32)
+    strengths = np.array([e.strength for e in events], dtype=np.float64)
     threshold = float(np.percentile(strengths, profile.strength_percentile))
+    chord_threshold = (
+        float(np.percentile(strengths, profile.chord_percentile))
+        if profile.chord_percentile <= 100.0
+        else 2.0
+    )
+    triple_chord_threshold = float(np.percentile(strengths, 96.0))
+
+    sustain_candidates = np.array(
+        [e.sustain_s for e in events if e.strength >= threshold - 1e-6 and e.sustain_s >= MIN_HOLD_S],
+        dtype=np.float64,
+    )
+    sustain_threshold = (
+        float(np.percentile(sustain_candidates, profile.hold_sustain_percentile))
+        if sustain_candidates.size > 0
+        else MAX_HOLD_S + 1.0
+    )
 
     notes: list[dict[str, Any]] = []
     lane_free_at = [0.0] * lanes
     last_global_t = -10.0
+    last_hold_end_t = -10.0
+    hold_count = 0
     last_lane = -1
     same_lane_streak = 0
     parity = 0
+    beat_s = 60.0 / max(40.0, bpm)
 
     for ev in events:
         if ev.strength < threshold:
@@ -438,23 +459,34 @@ def _build_difficulty_chart(
         if chosen_lane == last_lane and same_lane_streak >= profile.max_same_lane_streak and len(available) > 1:
             chosen_lane = available[1]
 
-        # Determine chord count for strong accents
-        chord_lanes = [chosen_lane]
-        if profile.max_chord_size >= 2 and ev.strength >= profile.chord_strength_threshold:
-            extra_needed = 1 if (profile.max_chord_size == 2 or ev.strength < 0.92) else 2
-            for candidate in available:
-                if candidate not in chord_lanes:
-                    chord_lanes.append(candidate)
-                if len(chord_lanes) >= 1 + extra_needed:
-                    break
-
+        # Decide hold note independently before chord expansion so sustained phrases produce real long bars
+        within_hold_budget = (hold_count == 0) or ((hold_count + 1) / (len(notes) + 1) <= profile.max_hold_ratio)
         is_hold = (
-            len(chord_lanes) == 1
-            and ev.sustain_s >= MIN_HOLD_S
-            and ev.strength >= profile.hold_probability_threshold
-            and (t_s + ev.sustain_s) < (duration - END_BUFFER_S)
+            ev.sustain_s >= MIN_HOLD_S
+            and ev.sustain_s >= sustain_threshold - 1e-6
+            and (t_s - last_hold_end_t) >= profile.min_hold_spacing_s
+            and within_hold_budget
+            and (t_s + MIN_HOLD_S) < (duration - END_BUFFER_S)
         )
-        hold_dur = min(ev.sustain_s, MAX_HOLD_S) if is_hold else 0.0
+
+        if is_hold:
+            musical_cap = min(MAX_HOLD_S, beat_s * 3.0)
+            raw_dur = min(ev.sustain_s, musical_cap, max(0.0, (duration - END_BUFFER_S) - t_s))
+            # Snap hold duration to nearest half-beat when close for crisp release timing
+            half_beat = beat_s * 0.5
+            snapped_dur = max(MIN_HOLD_S, round(raw_dur / half_beat) * half_beat)
+            hold_dur = min(snapped_dur, musical_cap, max(MIN_HOLD_S, (duration - END_BUFFER_S) - t_s))
+            chord_lanes = [chosen_lane]
+        else:
+            hold_dur = 0.0
+            chord_lanes = [chosen_lane]
+            if profile.max_chord_size >= 2 and ev.strength >= chord_threshold:
+                extra_needed = 2 if (profile.max_chord_size >= 3 and ev.strength >= triple_chord_threshold) else 1
+                for candidate in available:
+                    if candidate not in chord_lanes:
+                        chord_lanes.append(candidate)
+                    if len(chord_lanes) >= 1 + extra_needed:
+                        break
 
         for lane in sorted(chord_lanes):
             notes.append(
@@ -470,6 +502,10 @@ def _build_difficulty_chart(
                 lane_free_at[lane] = t_s + hold_dur + HOLD_RELEASE_BUFFER_S
             else:
                 lane_free_at[lane] = t_s + profile.min_lane_gap_s
+
+        if hold_dur > 0.0:
+            hold_count += 1
+            last_hold_end_t = t_s + hold_dur
 
         if chosen_lane == last_lane:
             same_lane_streak += 1
