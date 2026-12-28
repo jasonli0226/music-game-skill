@@ -7,9 +7,9 @@ A cross-agent skill (Antigravity, Claude Code, Codex, Cursor, etc.) and npm CLI 
 
 ## Demo
 
-Watch a 18-second 720p gameplay capture generated from an original 128 BPM synthwave track (`Neon Horizon`, `librosa` MIR engine, `cyberpunk` theme, Hard mode):
+![BESTie — Love Options gameplay preview (muted)](demo/love-option-preview.gif)
 
-- [demo/demo.mp4](demo/demo.mp4)
+*Silent preview generated from **BESTie — Love Options** (`123 BPM`, `librosa` MIR engine, `synthwave` theme, Hard 4K mode).*
 
 ## Install as an Agent Skill
 
