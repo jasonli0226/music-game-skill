@@ -3,7 +3,7 @@
 [![CI](https://github.com/jasonli0226/music-game-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/jasonli0226/music-game-skill/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A cross-agent skill (compatible with [jas-agent](https://github.com/jasonli0226/jas-agent), [Pi](https://pi.dev), Antigravity, Claude Code, Codex, Cursor, and any Agent Skills-compatible harness) and npm CLI that turns any local song or song search into a **self-contained, single-file HTML5 keyboard rhythm game**—inspired by Steam's *Music Game*.
+A cross-agent skill (compatible with [jas-agent](https://github.com/jasonli0226/jas-agent), Pi, Antigravity, Claude Code, Codex, Cursor, and any Agent Skills-compatible harness) and npm CLI that turns any local song or song search into a **self-contained, single-file HTML5 keyboard rhythm game**—inspired by Steam's *Music Game*.
 
 ## Demo
 
