@@ -49,8 +49,12 @@ class TestBuildGame(unittest.TestCase):
             self.assertNotIn("__BEATMAP_JSON__", html)
             self.assertNotIn("__AUDIO_DATA_URI__", html)
             self.assertNotIn("__THEME_JSON__", html)
+            self.assertNotIn("__KEYS_JSON__", html)
             self.assertNotIn("<script>alert(1)</script>", html)
+            self.assertNotIn("editorPanel", html)
+            self.assertNotIn("btnEditor", html)
             self.assertIn("data:audio/wav;base64,", html)
+            self.assertIn("btnResetKeys", html)
 
             # Extract inline script and syntax-check it with Node.js
             scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)
@@ -64,6 +68,39 @@ class TestBuildGame(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"Generated JS syntax error:\n{proc.stderr}")
+
+    def test_custom_keys_embedded_and_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wav = tmp_path / "demo.wav"
+            synthesize_test_song(wav, duration_s=4.0)
+            chart = analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=4, engine="numpy")
+
+            out_html = tmp_path / "custom-keys.html"
+            build_game.build_game_html(
+                audio_path=wav,
+                beatmap=chart,
+                output_path=out_html,
+                custom_keys=["A", "S", "K", "L"],
+                compress_audio=False,
+            )
+            html = out_html.read_text(encoding="utf-8")
+            self.assertIn('["A","S","K","L"]', html)
+
+            with self.assertRaises(ValueError):
+                build_game.build_game_html(
+                    audio_path=wav,
+                    beatmap=chart,
+                    output_path=tmp_path / "bad.html",
+                    custom_keys=["A", "S"],
+                )
+            with self.assertRaises(ValueError):
+                build_game.build_game_html(
+                    audio_path=wav,
+                    beatmap=chart,
+                    output_path=tmp_path / "dup.html",
+                    custom_keys=["A", "A", "K", "L"],
+                )
 
     def test_unknown_theme_raises_value_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

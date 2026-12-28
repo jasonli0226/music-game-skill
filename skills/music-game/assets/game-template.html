@@ -249,16 +249,31 @@
       cursor: pointer;
     }
 
+    .key-hints-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      margin: 14px 0 18px;
+    }
+
+    .key-hints-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
     .key-hints {
       display: flex;
       justify-content: center;
       gap: 8px;
-      margin: 14px 0 20px;
     }
 
     .keycap {
-      min-width: 40px;
-      height: 36px;
+      min-width: 44px;
+      height: 38px;
       padding: 0 10px;
       display: inline-flex;
       align-items: center;
@@ -266,8 +281,27 @@
       border-radius: 8px;
       border: 1px solid var(--border);
       background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
       font-weight: 800;
       font-size: 13px;
+      cursor: pointer;
+      transition: background 120ms, transform 80ms, box-shadow 120ms;
+    }
+
+    .keycap:hover { background: rgba(255, 255, 255, 0.16); }
+    .keycap.listening {
+      background: var(--accent);
+      color: #06070f;
+      box-shadow: 0 0 0 3px rgba(0, 240, 255, 0.35);
+    }
+
+    .btn-link {
+      background: none;
+      border: none;
+      color: var(--accent);
+      font-size: 12px;
+      cursor: pointer;
+      text-decoration: underline;
     }
 
     .action-bar {
@@ -304,41 +338,6 @@
 
     .result-box .num { font-size: 20px; font-weight: 800; }
     .result-box .lbl { font-size: 11px; color: var(--muted); }
-
-    .editor-panel {
-      position: fixed;
-      right: 16px;
-      top: 78px;
-      width: 300px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
-      z-index: 18;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      font-size: 12px;
-    }
-
-    .editor-panel.hidden { display: none; }
-    .editor-note-list {
-      max-height: 220px;
-      overflow-y: auto;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 6px;
-      background: rgba(0, 0, 0, 0.28);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-
-    .editor-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 3px 4px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    }
 
     .status-banner {
       font-size: 12px;
@@ -377,7 +376,6 @@
       </div>
     </div>
     <div class="hud-actions">
-      <button class="btn" id="btnEditor" title="Chart Editor (E)">Editor</button>
       <button class="btn" id="btnPause" title="Pause (Esc)">Pause</button>
       <button class="btn" id="btnRestart" title="Restart (R)">Restart</button>
     </div>
@@ -386,23 +384,6 @@
   <div class="progress-bar" id="progressBar" title="Click to seek">
     <div class="progress-fill" id="progressFill"></div>
   </div>
-
-  <aside class="editor-panel hidden" id="editorPanel">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>Chart Editor</strong>
-      <button class="btn" id="btnCloseEditor">Done</button>
-    </div>
-    <div style="color:var(--muted);">
-      Pause and click a lane on the canvas near the judgment line to add/remove a note at the current time.
-    </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-      <button class="btn" id="btnAddNoteAtCursor">+ Add Note</button>
-      <button class="btn" id="btnExportJson">Export JSON</button>
-      <button class="btn" id="btnImportJson">Import JSON</button>
-      <input type="file" id="importFile" accept=".json" style="display:none;" />
-    </div>
-    <div class="editor-note-list" id="editorNoteList"></div>
-  </aside>
 
   <section class="overlay" id="menuOverlay">
     <div class="card">
@@ -437,11 +418,17 @@
         <label><input type="checkbox" id="chkVisualizer" checked /> Live Visualizer</label>
       </div>
 
-      <div class="key-hints" id="keyHints"></div>
+      <div class="key-hints-wrap">
+        <div class="key-hints-head">
+          <span id="keyHintPrompt">Click any key to rebind</span>
+          <button type="button" class="btn-link" id="btnResetKeys">Reset Keys</button>
+        </div>
+        <div class="key-hints" id="keyHints"></div>
+      </div>
       <div class="status-banner" id="loadStatus">Decoding audio buffer...</div>
 
       <div class="action-bar">
-        <span style="font-size:12px;color:var(--muted);">Shortcuts: Space/Enter Play · Esc Pause · R Restart · E Editor</span>
+        <span style="font-size:12px;color:var(--muted);">Shortcuts: Space/Enter Play · Esc Pause · R Restart</span>
         <button class="btn primary" id="btnPlay" disabled>PLAY</button>
       </div>
     </div>
@@ -484,6 +471,7 @@
   <script>
     const BEATMAP = __BEATMAP_JSON__;
     const THEME = __THEME_JSON__;
+    const CUSTOM_KEYS = __KEYS_JSON__;
     const AUDIO_SRC = __AUDIO_DATA_URI__;
 
     const LANE_KEY_SETS = {
@@ -536,7 +524,7 @@
       noFail: false,
       autoplay: false,
       visualizer: true,
-      editorOpen: false,
+      rebindingLane: -1,
 
       mode: "menu", // menu | playing | paused | results
       audioCtx: null,
@@ -618,13 +606,74 @@
       }
     }
 
-    function buildKeyCodeMap() {
-      const defs = LANE_KEY_SETS[state.lanes] || LANE_KEY_SETS[4];
+    function keyNameToBinding(rawName) {
+      const upper = String(rawName || "").trim().toUpperCase();
+      const special = {
+        SPACE: { label: "SPC", codes: ["Space"] },
+        SPC: { label: "SPC", codes: ["Space"] },
+        LEFT: { label: "←", codes: ["ArrowLeft"] },
+        DOWN: { label: "↓", codes: ["ArrowDown"] },
+        UP: { label: "↑", codes: ["ArrowUp"] },
+        RIGHT: { label: "→", codes: ["ArrowRight"] },
+        ";": { label: ";", codes: ["Semicolon"] },
+        ",": { label: ",", codes: ["Comma"] },
+        ".": { label: ".", codes: ["Period"] },
+        "/": { label: "/", codes: ["Slash"] }
+      };
+      if (special[upper]) return special[upper];
+      if (/^[A-Z]$/.test(upper)) return { label: upper, codes: ["Key" + upper] };
+      if (/^[0-9]$/.test(upper)) return { label: upper, codes: ["Digit" + upper] };
+      return { label: upper.slice(0, 4) || "?", codes: [rawName] };
+    }
+
+    function codeToLabel(code, fallbackKey) {
+      if (code === "Space") return "SPC";
+      if (code === "ArrowLeft") return "←";
+      if (code === "ArrowDown") return "↓";
+      if (code === "ArrowUp") return "↑";
+      if (code === "ArrowRight") return "→";
+      if (code.startsWith("Key")) return code.slice(3);
+      if (code.startsWith("Digit")) return code.slice(5);
+      const map = { Semicolon: ";", Comma: ",", Period: ".", Slash: "/", BracketLeft: "[", BracketRight: "]" };
+      if (map[code]) return map[code];
+      return (fallbackKey || code).toUpperCase().slice(0, 4);
+    }
+
+    function getDefaultKeyDefs() {
+      if (Array.isArray(CUSTOM_KEYS) && CUSTOM_KEYS.length === state.lanes) {
+        return CUSTOM_KEYS.map((k) => keyNameToBinding(k));
+      }
+      const preset = LANE_KEY_SETS[state.lanes] || LANE_KEY_SETS[4];
+      return preset.map((d) => ({ label: d.label, codes: [...d.codes] }));
+    }
+
+    function loadSavedKeyDefs() {
+      const storageKey = `music-game-keys-${state.lanes}k`;
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length === state.lanes && parsed.every((d) => d && d.label && Array.isArray(d.codes))) {
+            return parsed;
+          }
+        }
+      } catch (_) {}
+      return getDefaultKeyDefs();
+    }
+
+    function saveKeyDefs(defs) {
+      try {
+        localStorage.setItem(`music-game-keys-${state.lanes}k`, JSON.stringify(defs));
+      } catch (_) {}
+    }
+
+    function buildKeyCodeMap(defs) {
+      const activeDefs = defs || loadSavedKeyDefs();
       const map = new Map();
-      defs.forEach((def, idx) => {
+      activeDefs.forEach((def, idx) => {
         def.codes.forEach((code) => map.set(code, idx));
       });
-      return { defs, map };
+      return { defs: activeDefs, map };
     }
 
     let keyConfig = buildKeyCodeMap();
@@ -723,7 +772,6 @@
         stopAudioSource();
         state.mode = "paused";
         document.getElementById("btnPause").textContent = "Resume";
-        renderEditorList();
       } else if (state.mode === "paused") {
         startPlayback(state.songOffset);
       }
@@ -1178,50 +1226,29 @@
       c.closePath();
     }
 
-    function renderEditorList() {
-      if (!state.editorOpen) return;
-      const list = document.getElementById("editorNoteList");
-      const near = BEATMAP.difficulties[state.difficulty].notes
-        .filter((n) => Math.abs(n.t - state.songTime) <= 4.0)
-        .slice(0, 30);
-      list.innerHTML = near.length
-        ? near
-            .map(
-              (n) =>
-                `<div class="editor-row"><span>t=${n.t.toFixed(3)}s · L${n.lane + 1} (${n.type})</span><button class="btn" style="padding:2px 6px;font-size:11px;" data-del-t="${n.t}" data-del-l="${n.lane}">x</button></div>`
-            )
-            .join("")
-        : "<div style='color:var(--muted);padding:6px;'>No notes within ±4s of playhead.</div>";
+    function renderKeyHints() {
+      const keyHints = document.getElementById("keyHints");
+      const promptEl = document.getElementById("keyHintPrompt");
+      keyHints.innerHTML = "";
+      promptEl.textContent =
+        state.rebindingLane >= 0
+          ? `Press a key for Lane ${state.rebindingLane + 1} (Esc to cancel)`
+          : "Click any key to rebind";
 
-      list.querySelectorAll("button[data-del-t]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const tVal = Number(btn.dataset.delT);
-          const lVal = Number(btn.dataset.delL);
-          const arr = BEATMAP.difficulties[state.difficulty].notes;
-          const idx = arr.findIndex((n) => Math.abs(n.t - tVal) < 0.002 && n.lane === lVal);
-          if (idx >= 0) {
-            arr.splice(idx, 1);
-            BEATMAP.difficulties[state.difficulty].noteCount = arr.length;
-            resetRun(state.songTime);
-            renderEditorList();
-          }
+      keyConfig.defs.forEach((def, idx) => {
+        const cap = document.createElement("button");
+        cap.type = "button";
+        cap.className = "keycap" + (state.rebindingLane === idx ? " listening" : "");
+        cap.dataset.lane = String(idx);
+        cap.style.borderColor = THEME.lanes[idx % THEME.lanes.length];
+        cap.textContent = state.rebindingLane === idx ? "…" : def.label;
+        cap.title = `Rebind Lane ${idx + 1}`;
+        cap.addEventListener("click", () => {
+          state.rebindingLane = state.rebindingLane === idx ? -1 : idx;
+          renderKeyHints();
         });
+        keyHints.appendChild(cap);
       });
-    }
-
-    function toggleNoteAt(lane, tSec) {
-      const arr = BEATMAP.difficulties[state.difficulty].notes;
-      const rounded = Math.round(Math.max(0.2, tSec) * 1000) / 1000;
-      const existing = arr.findIndex((n) => n.lane === lane && Math.abs(n.t - rounded) < 0.08);
-      if (existing >= 0) {
-        arr.splice(existing, 1);
-      } else {
-        arr.push({ t: rounded, lane, dur: 0, type: "tap", strength: 0.9 });
-        arr.sort((a, b) => a.t - b.t || a.lane - b.lane);
-      }
-      BEATMAP.difficulties[state.difficulty].noteCount = arr.length;
-      resetRun(state.songTime);
-      renderEditorList();
     }
 
     function initUi() {
@@ -1254,13 +1281,13 @@
         diffGrid.appendChild(btn);
       });
 
-      const keyHints = document.getElementById("keyHints");
-      keyConfig.defs.forEach((def, idx) => {
-        const cap = document.createElement("span");
-        cap.className = "keycap";
-        cap.style.borderColor = THEME.lanes[idx % THEME.lanes.length];
-        cap.textContent = def.label;
-        keyHints.appendChild(cap);
+      renderKeyHints();
+      document.getElementById("btnResetKeys").addEventListener("click", () => {
+        state.rebindingLane = -1;
+        const defaults = getDefaultKeyDefs();
+        keyConfig = buildKeyCodeMap(defaults);
+        try { localStorage.removeItem(`music-game-keys-${state.lanes}k`); } catch (_) {}
+        renderKeyHints();
       });
 
       const bindRange = (id, labelId, fmt, onChange) => {
@@ -1307,40 +1334,6 @@
         e.target.textContent = `Offset set to ${state.offsetMs}ms`;
       });
 
-      const toggleEditor = () => {
-        state.editorOpen = !state.editorOpen;
-        document.getElementById("editorPanel").classList.toggle("hidden", !state.editorOpen);
-        if (state.editorOpen && state.mode === "playing") togglePause();
-        renderEditorList();
-      };
-      document.getElementById("btnEditor").addEventListener("click", toggleEditor);
-      document.getElementById("btnCloseEditor").addEventListener("click", toggleEditor);
-      document.getElementById("btnAddNoteAtCursor").addEventListener("click", () => {
-        toggleNoteAt(0, state.songTime);
-      });
-
-      document.getElementById("btnExportJson").addEventListener("click", () => {
-        const blob = new Blob([JSON.stringify(BEATMAP, null, 2)], { type: "application/json" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `${BEATMAP.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-beatmap.json`;
-        a.click();
-      });
-
-      document.getElementById("btnImportJson").addEventListener("click", () => {
-        document.getElementById("importFile").click();
-      });
-      document.getElementById("importFile").addEventListener("change", async (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const parsed = JSON.parse(await file.text());
-        if (parsed && parsed.difficulties) {
-          BEATMAP.difficulties = parsed.difficulties;
-          resetRun(state.songTime);
-          renderEditorList();
-        }
-      });
-
       document.getElementById("progressBar").addEventListener("click", (e) => {
         if (!state.duration) return;
         const rect = e.currentTarget.getBoundingClientRect();
@@ -1349,19 +1342,12 @@
         const wasPlaying = state.mode === "playing";
         resetRun(target);
         if (wasPlaying) startPlayback(target);
-        else renderEditorList();
       });
 
       canvas.addEventListener("pointerdown", (e) => {
         const g = getHighwayGeometry();
         const lane = Math.floor((e.clientX - g.left) / g.laneW);
         if (lane < 0 || lane >= state.lanes) return;
-        if (state.editorOpen && state.mode === "paused") {
-          const pxPerSec = 520 * state.scrollSpeed;
-          const clickedT = state.songTime + (g.hitY - e.clientY) / pxPerSec;
-          toggleNoteAt(lane, clickedT);
-          return;
-        }
         handleLaneDown(lane);
       });
 
@@ -1371,6 +1357,30 @@
 
       window.addEventListener("keydown", (e) => {
         if (e.repeat) return;
+        if (state.rebindingLane >= 0 && state.mode === "menu") {
+          e.preventDefault();
+          if (e.code === "Escape") {
+            state.rebindingLane = -1;
+            renderKeyHints();
+            return;
+          }
+          if (["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"].includes(e.code)) {
+            return;
+          }
+          const defs = keyConfig.defs.map((d) => ({ label: d.label, codes: [...d.codes] }));
+          const targetIdx = state.rebindingLane;
+          const prevBinding = defs[targetIdx];
+          const conflictIdx = defs.findIndex((d, i) => i !== targetIdx && d.codes.includes(e.code));
+          if (conflictIdx >= 0) {
+            defs[conflictIdx] = prevBinding;
+          }
+          defs[targetIdx] = { label: codeToLabel(e.code, e.key), codes: [e.code] };
+          keyConfig = buildKeyCodeMap(defs);
+          saveKeyDefs(defs);
+          state.rebindingLane = -1;
+          renderKeyHints();
+          return;
+        }
         if (state.mode === "menu" && (e.code === "Space" || e.code === "Enter")) {
           if (!document.getElementById("btnPlay").disabled) {
             e.preventDefault();
@@ -1388,11 +1398,6 @@
           e.preventDefault();
           resetRun(0);
           startPlayback(0);
-          return;
-        }
-        if (e.code === "KeyE" && state.mode !== "menu") {
-          e.preventDefault();
-          toggleEditor();
           return;
         }
         if (keyConfig.map.has(e.code)) {
