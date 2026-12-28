@@ -8,6 +8,7 @@ import base64
 import html as html_escape
 import json
 import mimetypes
+import re
 import shutil
 import subprocess
 import tempfile
@@ -135,14 +136,39 @@ def _encode_audio_data_uri(audio_path: Path, compress_audio: bool) -> str:
     return f"data:{mime};base64,{encoded}"
 
 
+VALID_CUSTOM_KEY_NAMES = frozenset(
+    {
+        *(chr(c) for c in range(ord("A"), ord("Z") + 1)),
+        *(str(d) for d in range(10)),
+        "SPACE",
+        "SPC",
+        "LEFT",
+        "DOWN",
+        "UP",
+        "RIGHT",
+        ";",
+        ",",
+        ".",
+        "/",
+        "[",
+        "]",
+    }
+)
+
+
 def validate_custom_keys(custom_keys: list[str] | None, lanes: int) -> list[str] | None:
-    """Validate optional custom key labels match lane count and contain no duplicates."""
+    """Validate optional custom key labels match lane count, supported keys, and uniqueness."""
     if custom_keys is None:
         return None
     cleaned = [k.strip() for k in custom_keys if k.strip()]
     if len(cleaned) != lanes:
         raise ValueError(f"Expected {lanes} custom keys for {lanes} lanes, got {len(cleaned)}: {cleaned}")
     normalized = [k.upper() for k in cleaned]
+    invalid = [k for k in normalized if k not in VALID_CUSTOM_KEY_NAMES]
+    if invalid:
+        raise ValueError(
+            f"Unsupported custom key name(s): {invalid}. Use A-Z, 0-9, SPACE, LEFT/DOWN/UP/RIGHT, or ; , . / [ ]."
+        )
     if len(set(normalized)) != lanes:
         raise ValueError(f"Custom keys must be unique, got duplicates: {cleaned}")
     return normalized
@@ -186,12 +212,15 @@ def build_game_html(
         audio_src = audio_file.name
 
     page_title = html_escape.escape(f"{beatmap.get('title', 'Music Game')} — Rhythm Game", quote=True)
-    rendered = tpl_file.read_text(encoding="utf-8")
-    rendered = rendered.replace("__PAGE_TITLE__", page_title)
-    rendered = rendered.replace("__BEATMAP_JSON__", safe_inline_json(beatmap))
-    rendered = rendered.replace("__THEME_JSON__", safe_inline_json(theme))
-    rendered = rendered.replace("__KEYS_JSON__", safe_inline_json(validated_keys))
-    rendered = rendered.replace("__AUDIO_DATA_URI__", safe_inline_json(audio_src))
+    replacements = {
+        "__PAGE_TITLE__": page_title,
+        "__BEATMAP_JSON__": safe_inline_json(beatmap),
+        "__THEME_JSON__": safe_inline_json(theme),
+        "__KEYS_JSON__": safe_inline_json(validated_keys),
+        "__AUDIO_DATA_URI__": safe_inline_json(audio_src),
+    }
+    placeholder_re = re.compile("|".join(re.escape(k) for k in replacements))
+    rendered = placeholder_re.sub(lambda m: replacements[m.group(0)], tpl_file.read_text(encoding="utf-8"))
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
