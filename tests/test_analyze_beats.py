@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import struct
 import sys
 import tempfile
@@ -157,6 +158,39 @@ class TestAnalyzeBeats(unittest.TestCase):
                     0.35,
                     f"Too many hold notes in {key}: {len(holds)}/{len(notes)}",
                 )
+
+    def test_soft_quantize_snaps_within_window_and_leaves_swing_alone(self) -> None:
+        # 120 BPM => 16th note = 0.125s; phase=0.0 => grid at 2.000s
+        self.assertAlmostEqual(analyze_beats._soft_quantize(2.015, bpm=120.0, phase_s=0.0), 2.000, places=3)
+        self.assertAlmostEqual(analyze_beats._soft_quantize(2.045, bpm=120.0, phase_s=0.0), 2.045, places=3)
+
+    def test_lane_order_for_band_covers_all_lanes_uniquely(self) -> None:
+        for lanes in (4, 5, 6, 7):
+            for band in range(4):
+                for parity in (0, 1):
+                    order = analyze_beats._lane_order_for_band(band, lanes, parity)
+                    self.assertEqual(sorted(order), list(range(lanes)))
+
+    def test_estimate_bpm_autocorr_on_synthetic_impulse_train(self) -> None:
+        frame_dt = analyze_beats.HOP_LENGTH / float(analyze_beats.SAMPLE_RATE)
+        n_frames = int(12.0 / frame_dt)
+        env = np.zeros(n_frames, dtype=np.float32)
+        beat_period = 60.0 / 128.0
+        t = 0.0
+        while t < 12.0:
+            env[int(round(t / frame_dt))] = 1.0
+            t += beat_period
+        est = analyze_beats._estimate_bpm_autocorr(env, frame_dt)
+        self.assertAlmostEqual(est, 128.0, delta=2.0)
+
+    @unittest.skipUnless(importlib.util.find_spec("librosa") is not None, "librosa not installed in active interpreter")
+    def test_librosa_engine_generates_valid_chart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "librosa_test.wav"
+            synthesize_test_song(wav, bpm=120.0, duration_s=10.0)
+            chart = analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=4, engine="librosa")
+            self.assertEqual(chart["engine"], "librosa")
+            self.assertGreater(chart["difficulties"]["normal"]["noteCount"], 4)
 
 
 if __name__ == "__main__":

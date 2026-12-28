@@ -119,7 +119,10 @@ def _fetch_via_ytdlp(
     if meta_proc.returncode != 0:
         raise AudioFetchError(f"yt-dlp search failed: {meta_proc.stderr.strip() or meta_proc.stdout.strip()}")
 
-    info = json.loads(meta_proc.stdout)
+    try:
+        info = json.loads(meta_proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise AudioFetchError(f"Failed to parse yt-dlp metadata JSON: {exc}") from exc
     entry = info["entries"][0] if isinstance(info.get("entries"), list) and info["entries"] else info
     raw_title = str(entry.get("title") or song_query)
     uploader = str(entry.get("artist") or entry.get("uploader") or entry.get("channel") or "").strip()

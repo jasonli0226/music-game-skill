@@ -55,6 +55,10 @@ class TestBuildGame(unittest.TestCase):
             self.assertNotIn("btnEditor", html)
             self.assertIn("data:audio/wav;base64,", html)
             self.assertIn("btnResetKeys", html)
+            self.assertIn("visibilitychange", html)
+            self.assertIn("activePointers", html)
+            self.assertIn("outputLatency", html)
+            self.assertIn("HOLD BREAK", html)
 
             # Extract inline script and syntax-check it with Node.js
             scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)
@@ -101,6 +105,35 @@ class TestBuildGame(unittest.TestCase):
                     output_path=tmp_path / "dup.html",
                     custom_keys=["A", "A", "K", "L"],
                 )
+            with self.assertRaises(ValueError):
+                build_game.build_game_html(
+                    audio_path=wav,
+                    beatmap=chart,
+                    output_path=tmp_path / "invalid.html",
+                    custom_keys=["HELLO", "S", "K", "L"],
+                )
+
+    def test_placeholder_token_inside_song_title_is_not_corrupted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wav = tmp_path / "demo.wav"
+            synthesize_test_song(wav, duration_s=3.0)
+            chart = analyze_beats.analyze_audio_to_beatmap(
+                audio_path=wav,
+                title="Track __KEYS_JSON__ Test",
+                lanes=4,
+                engine="numpy",
+            )
+            out_html = tmp_path / "placeholder.html"
+            build_game.build_game_html(
+                audio_path=wav,
+                beatmap=chart,
+                output_path=out_html,
+                custom_keys=["A", "S", "K", "L"],
+                compress_audio=False,
+            )
+            html = out_html.read_text(encoding="utf-8")
+            self.assertIn("Track __KEYS_JSON__ Test", html)
 
     def test_unknown_theme_raises_value_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
