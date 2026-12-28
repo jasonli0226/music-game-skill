@@ -49,6 +49,7 @@ class TestBuildGame(unittest.TestCase):
             self.assertNotIn("__BEATMAP_JSON__", html)
             self.assertNotIn("__AUDIO_DATA_URI__", html)
             self.assertNotIn("__THEME_JSON__", html)
+            self.assertNotIn("__THEMES_JSON__", html)
             self.assertNotIn("__KEYS_JSON__", html)
             self.assertNotIn("<script>alert(1)</script>", html)
             self.assertNotIn("editorPanel", html)
@@ -62,6 +63,12 @@ class TestBuildGame(unittest.TestCase):
             self.assertIn("energyBar", html)
             self.assertIn("BEATMAP.energyCurve", html)
             self.assertIn("PREROLL_S", html)
+            self.assertIn("selTheme", html)
+            self.assertIn("chkReducedMotion", html)
+            self.assertIn("prefers-reduced-motion", html)
+            self.assertIn('aria-label="Rhythm game highway"', html)
+            for preset in ("cyberpunk", "synthwave", "arcade", "midnight", "solar"):
+                self.assertIn(f'"{preset}":', html)
 
             # Extract inline script and syntax-check it with Node.js
             scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)

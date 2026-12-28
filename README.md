@@ -49,7 +49,7 @@ npx music-game-skill generate --song "Porter Robinson - Shelter" --lanes 4 --the
 - **MIR Beatmap Engine:** Uses `librosa` (auto-provisioned via PEP 723 + `uv run`) for HPSS harmonic/percussive separation, beat tracking, and 4-band onset-to-lane mapping, with a built-in zero-install NumPy + `ffmpeg` spectral-flux fallback.
 - **4 Difficulties in One File:** Generates Easy, Normal, Hard, and Insane charts with tap + hold notes and playability constraints (anti-jack, chord caps, release buffers).
 - **Single-File Portable HTML:** Base64-embeds compressed audio directly into the HTML and decodes via Web Audio `AudioContext.decodeAudioData()`—double-click anywhere with zero `file://` CORS issues.
-- **Full Rhythm Game Experience:** 4K–7K keyboard + Arrow keys + touch input, click-to-rebind keys (`localStorage`-saved) or `--keys A,S,K,L`, `AudioContext.currentTime` sync, audio offset calibration, scroll speed & practice rate (`0.5x–1.5x`), live FFT visualizer, Autoplay demo, and No-Fail mode.
+- **Full Rhythm Game Experience:** 4K–7K keyboard + Arrow keys + multi-touch input, click-to-rebind keys (`localStorage`-saved) or `--keys A,S,K,L`, live in-game **Theme** switcher, `prefers-reduced-motion` accessibility mode, 1.5s pre-roll countdown, `AudioContext.currentTime` + output-latency sync, audio offset calibration, scroll speed & practice rate (`0.5x–1.5x`), live FFT + seek-bar waveform visualizer, Autoplay demo, and No-Fail mode.
 
 ## Development & Tests
 
