@@ -540,8 +540,10 @@
       duration: BEATMAP.duration || 0,
 
       notes: [],
+      noteCursor: 0,
       lanePressed: [],
       laneFlash: [],
+      activePointers: new Map(),
       particles: [],
       judgement: { text: "", sub: "", color: "#fff", alpha: 0, scale: 1 },
 
@@ -594,6 +596,9 @@
         if (AUDIO_SRC.startsWith("data:")) {
           arrayBuf = decodeBase64DataUri(AUDIO_SRC);
         } else {
+          if (window.location.protocol === "file:") {
+            throw new Error("External audio requires a local HTTP server (e.g. python3 -m http.server), or rebuild without --no-embed.");
+          }
           const resp = await fetch(AUDIO_SRC);
           arrayBuf = await resp.arrayBuffer();
         }
@@ -618,7 +623,9 @@
         ";": { label: ";", codes: ["Semicolon"] },
         ",": { label: ",", codes: ["Comma"] },
         ".": { label: ".", codes: ["Period"] },
-        "/": { label: "/", codes: ["Slash"] }
+        "/": { label: "/", codes: ["Slash"] },
+        "[": { label: "[", codes: ["BracketLeft"] },
+        "]": { label: "]", codes: ["BracketRight"] }
       };
       if (special[upper]) return special[upper];
       if (/^[A-Z]$/.test(upper)) return { label: upper, codes: ["Key" + upper] };
@@ -697,8 +704,10 @@
 
     function resetRun(seekTo = 0) {
       state.notes = cloneDifficultyNotes(state.difficulty);
+      state.noteCursor = 0;
       state.lanePressed = new Array(state.lanes).fill(false);
       state.laneFlash = new Array(state.lanes).fill(0);
+      state.activePointers.clear();
       state.particles = [];
       state.score = 0;
       state.combo = 0;
@@ -711,13 +720,24 @@
       state.judgement.alpha = 0;
 
       // Mark earlier notes judged when seeking in practice mode
-      for (const note of state.notes) {
+      for (let i = 0; i < state.notes.length; i++) {
+        const note = state.notes[i];
         if (note.t < state.songOffset - WINDOWS.miss) {
           note.judged = true;
           note.holdDone = true;
+          state.noteCursor = i + 1;
+        } else {
+          break;
         }
       }
       updateHud();
+    }
+
+    function releaseAllInputs() {
+      state.activePointers.clear();
+      for (let i = 0; i < state.lanes; i++) {
+        state.lanePressed[i] = false;
+      }
     }
 
     function stopAudioSource() {
@@ -759,8 +779,9 @@
 
     function currentSongTime() {
       if (state.mode === "playing" && state.audioCtx) {
-        const elapsed = (state.audioCtx.currentTime - state.startCtxTime) * state.playbackRate;
-        return state.songOffset + elapsed;
+        const outLatency = Number(state.audioCtx.outputLatency || state.audioCtx.baseLatency || 0);
+        const rawElapsed = Math.max(0, state.audioCtx.currentTime - state.startCtxTime - outLatency);
+        return state.songOffset + rawElapsed * state.playbackRate;
       }
       return state.songTime;
     }
@@ -770,6 +791,7 @@
         state.songTime = currentSongTime();
         state.songOffset = state.songTime;
         stopAudioSource();
+        releaseAllInputs();
         state.mode = "paused";
         document.getElementById("btnPause").textContent = "Resume";
       } else if (state.mode === "paused") {
@@ -896,22 +918,39 @@
       }
     }
 
+    function recordHoldBreak(remainRatio) {
+      state.combo = 0;
+      if (!state.noFail) {
+        const penalty = Math.max(2.5, Math.min(7.5, remainRatio * 8.0));
+        state.health = Math.max(0, state.health - penalty);
+      }
+      state.judgement = { text: "HOLD BREAK", sub: "", color: "#ff8c42", alpha: 1.0, scale: 1.18 };
+      updateHud();
+      if (!state.noFail && state.health <= 0 && state.mode === "playing") {
+        finishStage(true);
+      }
+    }
+
     function handleLaneUp(lane) {
       if (lane < 0 || lane >= state.lanes) return;
       state.lanePressed[lane] = false;
       if (state.mode !== "playing" || state.autoplay) return;
 
       const tNow = currentSongTime() - state.offsetMs / 1000;
-      for (const note of state.notes) {
+      const releaseGrace = 0.14 * state.playbackRate;
+      for (let i = state.noteCursor; i < state.notes.length; i++) {
+        const note = state.notes[i];
+        if (note.t > tNow + WINDOWS.miss) break;
         if (note.lane === lane && note.holding && !note.holdDone) {
           const remaining = note.t + note.dur - tNow;
           note.holding = false;
-          if (remaining <= 0.14) {
+          if (remaining <= releaseGrace) {
             note.holdDone = true;
             state.score += 150;
           } else {
             note.holdBroken = true;
-            recordJudgement("miss", null, lane);
+            const remainRatio = note.dur > 0 ? Math.max(0, Math.min(1, remaining / note.dur)) : 1.0;
+            recordHoldBreak(remainRatio);
           }
         }
       }
@@ -974,7 +1013,17 @@
       state.songTime = currentSongTime();
       const chartT = state.songTime - state.offsetMs / 1000;
 
-      for (const note of state.notes) {
+      while (state.noteCursor < state.notes.length) {
+        const head = state.notes[state.noteCursor];
+        const done = (head.judged && head.type === "tap") || head.holdDone || head.holdBroken;
+        if (!done) break;
+        state.noteCursor += 1;
+      }
+
+      for (let i = state.noteCursor; i < state.notes.length; i++) {
+        const note = state.notes[i];
+        if (note.t > chartT + WINDOWS.miss + 0.2) break;
+
         if (state.autoplay && !note.judged && chartT >= note.t) {
           note.judged = true;
           state.laneFlash[note.lane] = 1.0;
@@ -991,7 +1040,8 @@
         }
 
         if (note.holding && !note.holdDone) {
-          if (chartT >= note.nextTick && chartT <= note.t + note.dur) {
+          const stillHeld = state.autoplay || state.lanePressed[note.lane];
+          if (stillHeld && chartT >= note.nextTick && chartT <= note.t + note.dur) {
             state.score += 35;
             note.nextTick += 0.12;
             state.laneFlash[note.lane] = Math.max(state.laneFlash[note.lane], 0.7);
@@ -1176,15 +1226,18 @@
         ctx.fill();
       }
 
-      // Center combo & judgement popup
+      // Combo readout (off-highway right rail on wide screens; subtle watermark on narrow screens)
       if (state.combo >= 2 && state.mode === "playing") {
+        const wideEnough = g.w - (g.left + g.hw) >= 140;
+        const comboX = wideEnough ? g.left + g.hw + 72 : g.w / 2;
+        const comboY = wideEnough ? g.h * 0.44 : g.h * 0.34;
         ctx.textAlign = "center";
-        ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+        ctx.fillStyle = wideEnough ? "rgba(255, 255, 255, 0.94)" : "rgba(255, 255, 255, 0.28)";
         ctx.font = "900 48px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillText(String(state.combo), g.w / 2, g.h * 0.34);
-        ctx.fillStyle = THEME.muted;
+        ctx.fillText(String(state.combo), comboX, comboY);
+        ctx.fillStyle = wideEnough ? THEME.muted : "rgba(255, 255, 255, 0.22)";
         ctx.font = "700 12px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillText("COMBO", g.w / 2, g.h * 0.34 + 24);
+        ctx.fillText("COMBO", comboX, comboY + 24);
       }
 
       if (state.judgement.alpha > 0.01) {
@@ -1348,11 +1401,32 @@
         const g = getHighwayGeometry();
         const lane = Math.floor((e.clientX - g.left) / g.laneW);
         if (lane < 0 || lane >= state.lanes) return;
+        state.activePointers.set(e.pointerId, lane);
         handleLaneDown(lane);
       });
 
-      canvas.addEventListener("pointerup", () => {
-        for (let i = 0; i < state.lanes; i++) handleLaneUp(i);
+      const releasePointer = (e) => {
+        if (!state.activePointers.has(e.pointerId)) return;
+        const lane = state.activePointers.get(e.pointerId);
+        state.activePointers.delete(e.pointerId);
+        const stillHeldByOtherPointer = Array.from(state.activePointers.values()).includes(lane);
+        if (!stillHeldByOtherPointer) {
+          handleLaneUp(lane);
+        }
+      };
+      canvas.addEventListener("pointerup", releasePointer);
+      canvas.addEventListener("pointercancel", releasePointer);
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          releaseAllInputs();
+          if (state.mode === "playing") togglePause();
+        }
+      });
+
+      window.addEventListener("blur", () => {
+        releaseAllInputs();
+        if (state.mode === "playing") togglePause();
       });
 
       window.addEventListener("keydown", (e) => {
@@ -1392,6 +1466,11 @@
         if (e.code === "Escape" && (state.mode === "playing" || state.mode === "paused")) {
           e.preventDefault();
           togglePause();
+          return;
+        }
+        if (state.mode === "playing" && keyConfig.map.has(e.code)) {
+          e.preventDefault();
+          handleLaneDown(keyConfig.map.get(e.code));
           return;
         }
         if (e.code === "KeyR" && (state.mode === "playing" || state.mode === "paused")) {
