@@ -34,7 +34,7 @@ MIN_HOLD_S = 0.28
 MAX_HOLD_S = 2.40
 HOLD_RELEASE_BUFFER_S = 0.14
 QUANTIZE_WINDOW_S = 0.022
-START_BUFFER_S = 1.20
+START_BUFFER_S = 0.15
 END_BUFFER_S = 0.60
 ROLLING_BAND_WINDOW_S = 3.0
 SECTION_WINDOW_S = 8.0
@@ -454,6 +454,53 @@ def _section_scales(t_s: float, duration: float, energy_curve: list[float]) -> t
     return thresh_scale, gap_scale
 
 
+def _compute_difficulty_rating(notes: list[dict[str, Any]], duration: float) -> float:
+    """Rate chart difficulty (1.0-10.0) using chord, hold, and 90th-percentile peak burst density."""
+    if not notes or duration <= 0.0:
+        return 1.0
+
+    # Count simultaneous chord size per quantized timestamp
+    chord_counts: dict[float, int] = {}
+    for n in notes:
+        bucket = round(float(n["t"]), 2)
+        chord_counts[bucket] = chord_counts.get(bucket, 0) + 1
+
+    times = np.empty(len(notes), dtype=np.float64)
+    weights = np.empty(len(notes), dtype=np.float64)
+    for i, n in enumerate(notes):
+        t_val = float(n["t"])
+        times[i] = t_val
+        dur = float(n.get("dur", 0.0))
+        csize = chord_counts[round(t_val, 2)]
+        hold_bonus = 0.45 * min(dur, 1.5) if n.get("type") == "hold" and dur > 0.0 else 0.0
+        chord_bonus = 0.35 * (csize - 1) / csize if csize > 1 else 0.0
+        weights[i] = 1.0 + hold_bonus + chord_bonus
+
+    avg_eff_nps = float(np.sum(weights)) / max(1.0, duration)
+
+    # Peak local effective density over sliding 4s windows
+    win_s = min(4.0, max(1.0, duration))
+    if duration <= win_s:
+        peak_eff_nps = avg_eff_nps
+    else:
+        win_densities: list[float] = []
+        lo = 0
+        hi = 0
+        n_total = len(notes)
+        t_cursor = 0.0
+        while t_cursor + win_s <= duration + 1e-6:
+            while lo < n_total and times[lo] < t_cursor:
+                lo += 1
+            while hi < n_total and times[hi] < t_cursor + win_s:
+                hi += 1
+            win_densities.append(float(np.sum(weights[lo:hi])) / win_s)
+            t_cursor += 1.0
+        peak_eff_nps = float(np.percentile(win_densities, 90.0)) if win_densities else avg_eff_nps
+
+    blended_nps = 0.55 * avg_eff_nps + 0.45 * peak_eff_nps
+    return round(min(10.0, max(1.0, blended_nps * 1.30)), 1)
+
+
 def _build_difficulty_chart(
     events: list[OnsetEvent],
     profile: DifficultyProfile,
@@ -586,8 +633,7 @@ def _build_difficulty_chart(
         parity += 1
 
     notes.sort(key=lambda item: (item["t"], item["lane"]))
-    nps = len(notes) / max(1.0, duration)
-    rating = round(min(10.0, max(1.0, nps * 1.45)), 1)
+    rating = _compute_difficulty_rating(notes, duration)
     return {
         "label": profile.label,
         "rating": rating,

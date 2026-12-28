@@ -268,6 +268,38 @@ class TestAnalyzeBeats(unittest.TestCase):
         self.assertLess(float(baseline[25]), 3.0)
         self.assertGreater(float(baseline[175]), 7.0)
 
+    def test_bar_one_opening_notes_preserved_before_one_second(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "opening.wav"
+            synthesize_test_song(wav, bpm=120.0, duration_s=8.0)
+            chart = analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=4, engine="numpy")
+            normal_notes = chart["difficulties"]["normal"]["notes"]
+            early_notes = [n for n in normal_notes if n["t"] < 1.1]
+            self.assertGreaterEqual(len(early_notes), 1, "Expected bar-one opening notes before 1.1s")
+
+    def test_difficulty_rating_weights_chords_holds_and_peak_bursts(self) -> None:
+        # 20 single taps spaced evenly over 10s
+        single_taps = [{"t": round(0.5 * i, 3), "lane": i % 4, "dur": 0.0, "type": "tap"} for i in range(20)]
+        # Same 20 notes, but paired into 10 two-note chords over 10s
+        chords = [
+            {"t": round(1.0 * i, 3), "lane": lane, "dur": 0.0, "type": "tap"}
+            for i in range(10)
+            for lane in (0, 3)
+        ]
+        # Same 20 notes, but with 1.0s holds
+        holds = [{"t": round(0.5 * i, 3), "lane": i % 4, "dur": 1.0, "type": "hold"} for i in range(20)]
+        # 20 single taps concentrated into a 4s burst inside a 10s track
+        burst = [{"t": round(3.0 + 0.2 * i, 3), "lane": i % 4, "dur": 0.0, "type": "tap"} for i in range(20)]
+
+        r_single = analyze_beats._compute_difficulty_rating(single_taps, 10.0)
+        r_chords = analyze_beats._compute_difficulty_rating(chords, 10.0)
+        r_holds = analyze_beats._compute_difficulty_rating(holds, 10.0)
+        r_burst = analyze_beats._compute_difficulty_rating(burst, 10.0)
+
+        self.assertGreater(r_chords, r_single)
+        self.assertGreater(r_holds, r_single)
+        self.assertGreater(r_burst, r_single)
+
 
 if __name__ == "__main__":
     unittest.main()

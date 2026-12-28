@@ -61,6 +61,7 @@ class TestBuildGame(unittest.TestCase):
             self.assertIn("HOLD BREAK", html)
             self.assertIn("energyBar", html)
             self.assertIn("BEATMAP.energyCurve", html)
+            self.assertIn("PREROLL_S", html)
 
             # Extract inline script and syntax-check it with Node.js
             scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)
