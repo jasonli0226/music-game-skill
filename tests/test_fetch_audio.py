@@ -75,6 +75,18 @@ class TestFetchAudio(unittest.TestCase):
         with self.assertRaises(fetch_audio.AudioFetchError):
             fetch_audio.resolve_audio()
 
+    def test_malformed_ytdlp_json_raises_audio_fetch_error(self) -> None:
+        fake_proc = mock.Mock(returncode=0, stdout="WARNING: noisy stdout\nnot json", stderr="")
+        with (
+            mock.patch("fetch_audio._resolve_ytdlp_command", return_value=["yt-dlp"]),
+            mock.patch("fetch_audio.shutil.which", return_value="/usr/bin/ffmpeg"),
+            mock.patch("fetch_audio.subprocess.run", return_value=fake_proc),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            with self.assertRaises(fetch_audio.AudioFetchError) as ctx:
+                fetch_audio.resolve_audio(song_query="Test Song", output_dir=tmp)
+            self.assertIn("parse", str(ctx.exception).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

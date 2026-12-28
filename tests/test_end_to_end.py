@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,9 +54,10 @@ class TestEndToEnd(unittest.TestCase):
             self.assertTrue(out_html.is_file())
             self.assertTrue(out_bm.is_file())
 
-            # With ffmpeg installed, WAV should be compressed to compact MP3 data URI
+            # When ffmpeg is installed, WAV is compressed to compact MP3 data URI; otherwise WAV data URI
             html = out_html.read_text(encoding="utf-8")
-            self.assertIn("data:audio/mpeg;base64,", html)
+            expected_mime = "data:audio/mpeg;base64," if shutil.which("ffmpeg") else "data:audio/wav;base64,"
+            self.assertIn(expected_mime, html)
             self.assertIn("Sunset Synthwave", html)
 
     def test_npm_cli_check_and_install(self) -> None:
