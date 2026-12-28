@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import struct
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "music-game" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import analyze_beats  # noqa: E402
+
+
+def synthesize_test_song(path: Path, bpm: float = 120.0, duration_s: float = 12.0, sr: int = 22050) -> None:
+    """Create a deterministic 120 BPM track with bass kicks, mid snares, hi-hats, and a sustained synth."""
+    n = int(duration_s * sr)
+    t = np.arange(n, dtype=np.float32) / sr
+    signal = np.zeros(n, dtype=np.float32)
+
+    beat_period = 60.0 / bpm
+    beat_idx = 0
+    while beat_idx * beat_period < duration_s - 0.5:
+        bt = beat_idx * beat_period
+        start = int(bt * sr)
+
+        # Bass kick on every beat (low freq)
+        k_len = min(int(0.16 * sr), n - start)
+        kt = np.arange(k_len, dtype=np.float32) / sr
+        freq_sweep = 130.0 * np.exp(-kt * 18.0) + 45.0
+        kick = 0.75 * np.sin(2.0 * np.pi * freq_sweep * kt) * np.exp(-kt * 16.0)
+        signal[start : start + k_len] += kick
+
+        # Mid vocal/snare burst on off-beats (2 & 4)
+        if beat_idx % 2 == 1:
+            s_len = min(int(0.12 * sr), n - start)
+            st = np.arange(s_len, dtype=np.float32) / sr
+            snare = 0.5 * np.sin(2.0 * np.pi * 780.0 * st) * np.exp(-st * 22.0)
+            signal[start : start + s_len] += snare
+
+        # Eighth-note high chirp
+        half_start = int((bt + beat_period * 0.5) * sr)
+        if half_start < n - int(0.06 * sr):
+            h_len = int(0.05 * sr)
+            ht = np.arange(h_len, dtype=np.float32) / sr
+            hat = 0.35 * np.sin(2.0 * np.pi * 3400.0 * ht) * np.exp(-ht * 45.0)
+            signal[half_start : half_start + h_len] += hat
+
+        beat_idx += 1
+
+    # Add two sustained synth phrases (1.2s each) so hold-note detection has clear candidates
+    for pad_start_s in (3.0, 7.0):
+        p_start = int(pad_start_s * sr)
+        p_len = min(int(1.2 * sr), n - p_start)
+        pt = np.arange(p_len, dtype=np.float32) / sr
+        env = np.minimum(pt / 0.03, 1.0) * np.minimum((1.2 - pt) / 0.08, 1.0)
+        pad = 0.45 * np.sin(2.0 * np.pi * 440.0 * pt) * env
+        signal[p_start : p_start + p_len] += pad
+
+    peak = float(np.max(np.abs(signal))) or 1.0
+    pcm = np.clip(signal / peak * 0.9, -1.0, 1.0)
+    int16_samples = (pcm * 32767.0).astype(np.int16)
+
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(int16_samples.tobytes())
+
+
+class TestAnalyzeBeats(unittest.TestCase):
+    def test_numpy_engine_generates_valid_four_difficulty_chart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "test_120bpm.wav"
+            synthesize_test_song(wav, bpm=120.0, duration_s=12.0)
+
+            chart = analyze_beats.analyze_audio_to_beatmap(
+                audio_path=wav,
+                title="Synthetic Groove",
+                artist="Test Synth",
+                source="local",
+                lanes=4,
+                engine="numpy",
+            )
+
+            self.assertEqual(chart["version"], 1)
+            self.assertEqual(chart["lanes"], 4)
+            self.assertEqual(chart["engine"], "numpy")
+            self.assertAlmostEqual(chart["duration"], 12.0, delta=0.2)
+            # 120 BPM (or half/double time harmonic 60/240 normalized into 75..195 range -> ~120)
+            self.assertTrue(110.0 <= chart["bpm"] <= 130.0, f"Unexpected BPM: {chart['bpm']}")
+            self.assertEqual(len(chart["energyCurve"]), analyze_beats.ENERGY_BUCKETS)
+
+            diffs = chart["difficulties"]
+            self.assertEqual(list(diffs.keys()), ["easy", "normal", "hard", "insane"])
+
+            counts = [diffs[k]["noteCount"] for k in ("easy", "normal", "hard", "insane")]
+            self.assertGreater(counts[0], 4, "Easy chart should have playable notes")
+            self.assertLessEqual(counts[0], counts[1])
+            self.assertLessEqual(counts[1], counts[2])
+            self.assertLessEqual(counts[2], counts[3])
+
+            # Verify invariants across all difficulties
+            for key, diff in diffs.items():
+                notes = diff["notes"]
+                self.assertEqual(len(notes), diff["noteCount"])
+                prev_t = -1.0
+                lane_free_at = [0.0] * 4
+                for note in notes:
+                    self.assertGreaterEqual(note["t"], prev_t)
+                    prev_t = note["t"]
+                    lane = note["lane"]
+                    self.assertIn(lane, range(4))
+                    self.assertGreaterEqual(
+                        note["t"],
+                        lane_free_at[lane] - 1e-6,
+                        f"Overlapping note on lane {lane} in {key}: {note}",
+                    )
+                    if note["type"] == "hold":
+                        self.assertGreaterEqual(note["dur"], analyze_beats.MIN_HOLD_S - 1e-6)
+                        lane_free_at[lane] = note["t"] + note["dur"] + analyze_beats.HOLD_RELEASE_BUFFER_S
+                    else:
+                        self.assertEqual(note["dur"], 0.0)
+                        lane_free_at[lane] = note["t"] + 0.05
+
+    def test_lane_count_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "short.wav"
+            synthesize_test_song(wav, duration_s=4.0)
+            with self.assertRaises(ValueError):
+                analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=3, engine="numpy")
+            with self.assertRaises(ValueError):
+                analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=8, engine="numpy")
+
+            chart_6k = analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=6, engine="numpy")
+            self.assertEqual(chart_6k["lanes"], 6)
+            for note in chart_6k["difficulties"]["normal"]["notes"]:
+                self.assertIn(note["lane"], range(6))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import math
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest import mock
+
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "music-game" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import fetch_audio  # noqa: E402
+
+
+def _write_silent_wav(path: Path, duration_s: float = 0.5, sr: int = 22050) -> None:
+    frames = int(duration_s * sr)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(b"\x00\x00" * frames)
+
+
+class TestFetchAudio(unittest.TestCase):
+    def test_sanitize_slug_strips_unsafe_chars(self) -> None:
+        self.assertEqual(fetch_audio.sanitize_slug("Daft Punk - One More Time!!"), "daft-punk-one-more-time")
+        self.assertEqual(fetch_audio.sanitize_slug("   "), "untitled-track")
+
+    def test_resolve_local_file_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "My Track - Demo.wav"
+            _write_silent_wav(wav)
+            meta = fetch_audio.resolve_audio(file_path=str(wav))
+            self.assertEqual(meta.source, "local")
+            self.assertEqual(Path(meta.audio_path).resolve(), wav.resolve())
+            self.assertEqual(meta.title, "Demo")
+            self.assertEqual(meta.artist, "My Track")
+
+    def test_resolve_local_file_rejects_missing_or_unsupported(self) -> None:
+        with self.assertRaises(fetch_audio.AudioFetchError):
+            fetch_audio.resolve_audio(file_path="/nonexistent/song.mp3")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "notes.txt"
+            bad.write_text("not audio", encoding="utf-8")
+            with self.assertRaises(fetch_audio.AudioFetchError):
+                fetch_audio.resolve_audio(file_path=str(bad))
+
+    def test_resolve_song_query_without_ytdlp_gives_actionable_error(self) -> None:
+        with mock.patch("fetch_audio.shutil.which", return_value=None):
+            with self.assertRaises(fetch_audio.AudioFetchError) as ctx:
+                fetch_audio.resolve_audio(song_query="Bad Apple")
+            self.assertIn("yt-dlp", str(ctx.exception))
+            self.assertIn("--file", str(ctx.exception))
+
+    def test_resolve_requires_either_file_or_query(self) -> None:
+        with self.assertRaises(fetch_audio.AudioFetchError):
+            fetch_audio.resolve_audio()
+
+
+if __name__ == "__main__":
+    unittest.main()
