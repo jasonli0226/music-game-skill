@@ -36,6 +36,12 @@ HOLD_RELEASE_BUFFER_S = 0.14
 QUANTIZE_WINDOW_S = 0.022
 START_BUFFER_S = 1.20
 END_BUFFER_S = 0.60
+ROLLING_BAND_WINDOW_S = 3.0
+SECTION_WINDOW_S = 8.0
+MIN_SIGNAL_RMS = 0.003
+MIN_RAW_LIBROSA_ONSET = 0.15
+MIN_RAW_NUMPY_FLUX = 0.025
+MIN_EVENT_RMS = 0.012
 
 
 @dataclass(frozen=True)
@@ -216,8 +222,12 @@ def _analyze_with_librosa(audio_path: Path) -> tuple[float, float, list[float], 
     harm_rms = librosa.feature.rms(y=y_harm, frame_length=FFT_SIZE, hop_length=HOP_LENGTH)[0]
     harm_rms_norm = harm_rms / (float(np.max(harm_rms)) or 1.0)
 
-    env_peak = float(np.max(combined_env)) or 1.0
+    env_peak = float(np.max(combined_env)) if combined_env.size else 0.0
+    signal_rms = float(np.sqrt(np.mean(y * y))) if y.size else 0.0
     frame_dt = HOP_LENGTH / float(sr)
+
+    if signal_rms < MIN_SIGNAL_RMS or env_peak < MIN_RAW_LIBROSA_ONSET:
+        return duration, bpm, energy_curve, [], first_beat_s
 
     events = _extract_onset_events(
         onset_frames=onset_frames,
@@ -225,6 +235,7 @@ def _analyze_with_librosa(audio_path: Path) -> tuple[float, float, list[float], 
         stft_mag=stft_mag,
         freqs=freqs,
         harm_rms_norm=harm_rms_norm,
+        raw_rms=harm_rms,
         frame_dt=frame_dt,
         duration=duration,
     )
@@ -255,7 +266,12 @@ def _analyze_with_numpy(audio_path: Path) -> tuple[float, float, list[float], li
     kernel = np.ones(win, dtype=np.float32) / win
     local_mean = np.convolve(flux, kernel, mode="same")
     onset_env = np.maximum(0.0, flux - local_mean * 0.9)
-    env_peak = float(np.max(onset_env)) or 1.0
+    env_peak = float(np.max(onset_env)) if onset_env.size else 0.0
+    signal_rms = float(np.sqrt(np.mean(y * y))) if y.size else 0.0
+
+    if signal_rms < MIN_SIGNAL_RMS or env_peak < MIN_RAW_NUMPY_FLUX:
+        return duration, 120.0, energy_curve, [], 0.0
+
     norm_env = onset_env / env_peak
 
     # Pick local maxima
@@ -283,6 +299,7 @@ def _analyze_with_numpy(audio_path: Path) -> tuple[float, float, list[float], li
         stft_mag=spectrum,
         freqs=freqs,
         harm_rms_norm=harm_rms_norm,
+        raw_rms=frame_rms,
         frame_dt=frame_dt,
         duration=duration,
     )
@@ -324,6 +341,24 @@ def _estimate_bpm_autocorr(onset_env: np.ndarray, frame_dt: float) -> float:
     return _normalize_bpm(best_bpm)
 
 
+def _compute_rolling_baseline(series: np.ndarray, window_frames: int) -> np.ndarray:
+    """Compute an edge-normalized rolling mean blended with a global floor to avoid silent-section blowup."""
+    arr = np.asarray(series, dtype=np.float64)
+    n = arr.size
+    if n == 0:
+        return arr
+    win = max(1, min(int(window_frames), n))
+    half = win // 2
+    csum = np.concatenate(([0.0], np.cumsum(arr)))
+    idx = np.arange(n)
+    lo = np.maximum(0, idx - half)
+    hi = np.minimum(n, idx + half + 1)
+    local_mean = (csum[hi] - csum[lo]) / np.maximum(1, hi - lo)
+    global_mean = float(np.mean(arr))
+    blended = 0.8 * local_mean + 0.2 * global_mean
+    return np.where(blended > 1e-6, blended, 1.0)
+
+
 def _extract_onset_events(
     *,
     onset_frames: np.ndarray,
@@ -331,6 +366,7 @@ def _extract_onset_events(
     stft_mag: np.ndarray,
     freqs: np.ndarray,
     harm_rms_norm: np.ndarray,
+    raw_rms: np.ndarray,
     frame_dt: float,
     duration: float,
 ) -> list[OnsetEvent]:
@@ -340,26 +376,30 @@ def _extract_onset_events(
         (freqs >= 900) & (freqs < 3000),   # Vocals / Lead synth
         (freqs >= 3000) & (freqs <= 11025),  # Hi-hats / Sparkle
     )
-    band_totals = np.array(
-        [float(np.mean(stft_mag[mask])) if np.any(mask) else 1.0 for mask in band_masks],
-        dtype=np.float32,
-    )
-    band_totals = np.where(band_totals > 1e-6, band_totals, 1.0)
+    num_spec_frames = stft_mag.shape[1]
+    rolling_win = max(5, int(round(ROLLING_BAND_WINDOW_S / max(1e-6, frame_dt))))
+    band_series = [
+        np.mean(stft_mag[mask], axis=0) if np.any(mask) else np.zeros(num_spec_frames, dtype=np.float64)
+        for mask in band_masks
+    ]
+    band_baselines = [_compute_rolling_baseline(series, rolling_win) for series in band_series]
 
     events: list[OnsetEvent] = []
     max_time = max(0.0, duration - END_BUFFER_S)
-    num_spec_frames = stft_mag.shape[1]
 
     for raw_frame in onset_frames:
         frame = int(raw_frame)
         t_s = frame * frame_dt
         if t_s < START_BUFFER_S or t_s > max_time:
             continue
+        rms_idx = min(frame, len(raw_rms) - 1)
+        if len(raw_rms) > 0 and float(raw_rms[rms_idx]) < MIN_EVENT_RMS:
+            continue
         spec_idx = min(frame, num_spec_frames - 1)
         strength = float(onset_strength[min(frame, len(onset_strength) - 1)])
         energies = tuple(
-            float(np.mean(stft_mag[mask, spec_idx]) / band_totals[i]) if np.any(mask) else 0.0
-            for i, mask in enumerate(band_masks)
+            float(band_series[i][spec_idx] / band_baselines[i][spec_idx])
+            for i in range(4)
         )
         sustain = _estimate_sustain_seconds(harm_rms_norm, min(frame, len(harm_rms_norm) - 1), frame_dt)
         events.append(
@@ -401,6 +441,19 @@ def _lane_order_for_band(dominant_band: int, lanes: int, flip_parity: int) -> li
     return sorted(range(lanes), key=lambda lane: (abs(lane - base_pos), (lane + flip_parity) % lanes))
 
 
+def _section_scales(t_s: float, duration: float, energy_curve: list[float]) -> tuple[float, float]:
+    """Modulate note threshold & spacing from local energy so drops feel denser and breakdowns breathe."""
+    if not energy_curve or duration <= 0.0:
+        return 1.0, 1.0
+    idx = min(len(energy_curve) - 1, max(0, int((t_s / duration) * len(energy_curve))))
+    local_e = float(energy_curve[idx])
+    # Map energy in [0.25 .. 0.85] -> threshold multiplier [1.24 .. 0.86] and gap multiplier [1.22 .. 0.88]
+    clamped = max(0.0, min(1.0, (local_e - 0.25) / 0.60))
+    thresh_scale = 1.24 - 0.38 * clamped
+    gap_scale = 1.22 - 0.34 * clamped
+    return thresh_scale, gap_scale
+
+
 def _build_difficulty_chart(
     events: list[OnsetEvent],
     profile: DifficultyProfile,
@@ -408,10 +461,12 @@ def _build_difficulty_chart(
     bpm: float,
     phase_s: float,
     duration: float,
+    energy_curve: list[float] | None = None,
 ) -> dict[str, Any]:
     if not events:
         return {"label": profile.label, "rating": 1.0, "noteCount": 0, "notes": []}
 
+    times = np.array([e.time_s for e in events], dtype=np.float64)
     strengths = np.array([e.strength for e in events], dtype=np.float64)
     threshold = float(np.percentile(strengths, profile.strength_percentile))
     chord_threshold = (
@@ -440,12 +495,26 @@ def _build_difficulty_chart(
     same_lane_streak = 0
     parity = 0
     beat_s = 60.0 / max(40.0, bpm)
+    half_sec_win = SECTION_WINDOW_S * 0.5
+    win_lo = 0
+    win_hi = 0
+    n_events = len(events)
 
     for ev in events:
-        if ev.strength < threshold:
+        while win_lo < n_events and times[win_lo] < ev.time_s - half_sec_win:
+            win_lo += 1
+        while win_hi < n_events and times[win_hi] <= ev.time_s + half_sec_win:
+            win_hi += 1
+
+        local_slice = strengths[win_lo:win_hi]
+        local_thresh = float(np.percentile(local_slice, profile.strength_percentile)) if local_slice.size >= 4 else threshold
+        thresh_scale, gap_scale = _section_scales(ev.time_s, duration, energy_curve or [])
+        effective_thresh = (0.55 * threshold + 0.45 * local_thresh) * thresh_scale
+
+        if ev.strength < effective_thresh:
             continue
         t_s = _soft_quantize(ev.time_s, bpm, phase_s)
-        if t_s - last_global_t < profile.min_global_gap_s:
+        if t_s - last_global_t < profile.min_global_gap_s * gap_scale:
             continue
 
         dominant_band = int(np.argmax(ev.band_energies))
@@ -569,7 +638,7 @@ def analyze_audio_to_beatmap(
         duration, bpm, energy_curve, events, phase_s = _analyze_with_numpy(path)
 
     difficulties = {
-        profile.key: _build_difficulty_chart(events, profile, lanes, bpm, phase_s, duration)
+        profile.key: _build_difficulty_chart(events, profile, lanes, bpm, phase_s, duration, energy_curve)
         for profile in DIFFICULTY_PROFILES
     }
 

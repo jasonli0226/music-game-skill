@@ -130,16 +130,30 @@
       top: 60px;
       left: 0;
       right: 0;
-      height: 6px;
-      background: rgba(255, 255, 255, 0.08);
+      height: 16px;
+      background: rgba(0, 0, 0, 0.35);
       cursor: pointer;
       z-index: 12;
+      overflow: hidden;
+    }
+
+    #energyBar {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
     }
 
     .progress-fill {
-      height: 100%;
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 2px;
       width: 0%;
       background: linear-gradient(90deg, var(--accent), var(--accent2));
+      pointer-events: none;
     }
 
     .overlay {
@@ -382,6 +396,7 @@
   </header>
 
   <div class="progress-bar" id="progressBar" title="Click to seek">
+    <canvas id="energyBar"></canvas>
     <div class="progress-fill" id="progressFill"></div>
   </div>
 
@@ -557,6 +572,42 @@
 
     const canvas = document.getElementById("stage");
     const ctx = canvas.getContext("2d");
+    const energyCanvas = document.getElementById("energyBar");
+    const energyCtx = energyCanvas.getContext("2d");
+    let lastEnergyBucket = -1;
+
+    function renderEnergyBar(ratio, force = false) {
+      const curve = Array.isArray(BEATMAP.energyCurve) ? BEATMAP.energyCurve : [];
+      if (!curve.length || !energyCtx) return;
+      const bucket = Math.floor(ratio * 400);
+      if (!force && bucket === lastEnergyBucket) return;
+      lastEnergyBucket = bucket;
+
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = energyCanvas.clientWidth || window.innerWidth;
+      const h = energyCanvas.clientHeight || 16;
+      if (energyCanvas.width !== Math.floor(w * dpr) || energyCanvas.height !== Math.floor(h * dpr)) {
+        energyCanvas.width = Math.floor(w * dpr);
+        energyCanvas.height = Math.floor(h * dpr);
+      }
+      energyCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      energyCtx.clearRect(0, 0, w, h);
+
+      const n = curve.length;
+      const step = w / n;
+      const playedX = ratio * w;
+      const grad = energyCtx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0, THEME.accent);
+      grad.addColorStop(1, THEME.accent2);
+
+      for (let i = 0; i < n; i++) {
+        const val = Math.max(0.12, Math.min(1.0, Number(curve[i]) || 0));
+        const barH = Math.max(2, val * (h - 3));
+        const x = i * step;
+        energyCtx.fillStyle = x <= playedX ? grad : "rgba(255, 255, 255, 0.16)";
+        energyCtx.fillRect(x + 0.5, h - barH - 2, Math.max(1, step - 1.5), barH);
+      }
+    }
 
     function applyTheme() {
       const root = document.documentElement;
@@ -811,8 +862,9 @@
       document.getElementById("hudScore").textContent = Math.floor(state.score).toLocaleString();
       document.getElementById("hudAcc").textContent = calcAccuracy().toFixed(1) + "%";
       document.getElementById("healthFill").style.width = Math.max(0, Math.min(100, state.health)) + "%";
-      const pct = state.duration > 0 ? Math.min(100, (state.songTime / state.duration) * 100) : 0;
-      document.getElementById("progressFill").style.width = pct + "%";
+      const ratio = state.duration > 0 ? Math.max(0, Math.min(1, state.songTime / state.duration)) : 0;
+      document.getElementById("progressFill").style.width = (ratio * 100) + "%";
+      renderEnergyBar(ratio);
     }
 
     function spawnParticles(lane, color, count) {
@@ -1006,6 +1058,8 @@
       canvas.width = Math.floor(window.innerWidth * dpr);
       canvas.height = Math.floor(window.innerHeight * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const ratio = state.duration > 0 ? Math.max(0, Math.min(1, state.songTime / state.duration)) : 0;
+      renderEnergyBar(ratio, true);
     }
 
     function updateGameplay(dt) {
@@ -1149,10 +1203,10 @@
       ctx.lineTo(g.left + g.hw, g.hitY);
       ctx.stroke();
 
-      // Notes (clipped cleanly below the top HUD bar)
+      // Notes (clipped cleanly below the top HUD + energy waveform bar)
       ctx.save();
       ctx.beginPath();
-      ctx.rect(g.left, 66, g.hw, g.h - 66);
+      ctx.rect(g.left, 76, g.hw, g.h - 76);
       ctx.clip();
       const noteH = 18;
       for (const note of state.notes) {
