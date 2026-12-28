@@ -69,18 +69,27 @@ def _resolve_local_file(file_path: str, title_override: str | None, artist_overr
     )
 
 
+def _resolve_ytdlp_command() -> list[str]:
+    """Return the yt-dlp invocation command, falling back to `uvx yt-dlp` if uvx is available."""
+    ytdlp_bin = shutil.which("yt-dlp")
+    if ytdlp_bin:
+        return [ytdlp_bin]
+    uvx_bin = shutil.which("uvx")
+    if uvx_bin:
+        return [uvx_bin, "yt-dlp"]
+    raise AudioFetchError(
+        "yt-dlp is not installed. Either install it (`brew install yt-dlp`, `uv tool install yt-dlp`, or `pip install yt-dlp`) "
+        "or pass a local audio file with `--file path/to/song.mp3`."
+    )
+
+
 def _fetch_via_ytdlp(
     song_query: str,
     output_dir: Path,
     title_override: str | None,
     artist_override: str | None,
 ) -> AudioMetadata:
-    ytdlp_bin = shutil.which("yt-dlp")
-    if not ytdlp_bin:
-        raise AudioFetchError(
-            "yt-dlp is not installed. Either install it (`brew install yt-dlp` or `pip install yt-dlp` / `uv tool install yt-dlp`) "
-            "or pass a local audio file with `--file path/to/song.mp3`."
-        )
+    ytdlp_cmd = _resolve_ytdlp_command()
     if not shutil.which("ffmpeg"):
         raise AudioFetchError(
             "ffmpeg is required to extract MP3 audio with yt-dlp. Install ffmpeg or pass a local audio file with `--file`."
@@ -90,7 +99,7 @@ def _fetch_via_ytdlp(
     target = song_query if re.match(r"^https?://", song_query.strip()) else f"ytsearch1:{song_query.strip()}"
 
     meta_proc = subprocess.run(
-        [ytdlp_bin, "--no-playlist", "--dump-single-json", "--skip-download", target],
+        [*ytdlp_cmd, "--no-playlist", "--dump-single-json", "--skip-download", target],
         capture_output=True,
         text=True,
         timeout=YTDLP_TIMEOUT_SECONDS,
@@ -113,7 +122,7 @@ def _fetch_via_ytdlp(
     out_template = str(output_dir / f"{slug}.%(ext)s")
     dl_proc = subprocess.run(
         [
-            ytdlp_bin,
+            *ytdlp_cmd,
             "--no-playlist",
             "-x",
             "--audio-format",

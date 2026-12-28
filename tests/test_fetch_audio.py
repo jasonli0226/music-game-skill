@@ -58,6 +58,13 @@ class TestFetchAudio(unittest.TestCase):
             self.assertIn("yt-dlp", str(ctx.exception))
             self.assertIn("--file", str(ctx.exception))
 
+    def test_resolve_ytdlp_falls_back_to_uvx(self) -> None:
+        def fake_which(name: str) -> str | None:
+            return "/usr/local/bin/uvx" if name == "uvx" else None
+
+        with mock.patch("fetch_audio.shutil.which", side_effect=fake_which):
+            self.assertEqual(fetch_audio._resolve_ytdlp_command(), ["/usr/local/bin/uvx", "yt-dlp"])
+
     def test_resolve_requires_either_file_or_query(self) -> None:
         with self.assertRaises(fetch_audio.AudioFetchError):
             fetch_audio.resolve_audio()
