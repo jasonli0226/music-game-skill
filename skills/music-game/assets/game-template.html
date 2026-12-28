@@ -528,6 +528,7 @@
       good: 0.135,
       miss: 0.165
     };
+    const PREROLL_S = 1.5;
 
     const state = {
       difficulty: "normal",
@@ -799,7 +800,7 @@
       }
     }
 
-    async function startPlayback(fromOffset = state.songOffset) {
+    async function startPlayback(fromOffset = state.songOffset, usePreroll = false) {
       if (!state.audioBuffer || !state.audioCtx) return;
       if (state.audioCtx.state === "suspended") {
         await state.audioCtx.resume();
@@ -811,8 +812,13 @@
       src.connect(state.gainNode);
 
       const safeOffset = Math.max(0, Math.min(fromOffset, state.duration - 0.05));
+      const prerollLead = usePreroll && safeOffset === 0
+        ? PREROLL_S
+        : (fromOffset < 0 ? Math.min(PREROLL_S, Math.abs(fromOffset)) : 0);
+
       state.songOffset = safeOffset;
-      state.startCtxTime = state.audioCtx.currentTime;
+      state.startCtxTime = state.audioCtx.currentTime + prerollLead;
+      state.songTime = safeOffset - prerollLead * state.playbackRate;
       state.sourceNode = src;
       state.mode = "playing";
 
@@ -822,7 +828,7 @@
         }
       };
 
-      src.start(0, safeOffset);
+      src.start(state.startCtxTime, safeOffset);
       document.getElementById("menuOverlay").classList.add("hidden");
       document.getElementById("resultsOverlay").classList.add("hidden");
       document.getElementById("btnPause").textContent = "Pause";
@@ -831,8 +837,11 @@
     function currentSongTime() {
       if (state.mode === "playing" && state.audioCtx) {
         const outLatency = Number(state.audioCtx.outputLatency || state.audioCtx.baseLatency || 0);
-        const rawElapsed = Math.max(0, state.audioCtx.currentTime - state.startCtxTime - outLatency);
-        return state.songOffset + rawElapsed * state.playbackRate;
+        const rawElapsed = state.audioCtx.currentTime - state.startCtxTime - outLatency;
+        if (state.songOffset > 0) {
+          return state.songOffset + Math.max(0, rawElapsed) * state.playbackRate;
+        }
+        return rawElapsed * state.playbackRate;
       }
       return state.songTime;
     }
@@ -846,7 +855,7 @@
         state.mode = "paused";
         document.getElementById("btnPause").textContent = "Resume";
       } else if (state.mode === "paused") {
-        startPlayback(state.songOffset);
+        startPlayback(state.songOffset, false);
       }
     }
 
@@ -1280,6 +1289,23 @@
         ctx.fill();
       }
 
+      // Pre-roll countdown (3, 2, 1) before t=0 so bar-one notes scroll cleanly from the top
+      if (state.mode === "playing" && state.songTime < 0) {
+        const rem = -state.songTime;
+        const countNum = Math.min(3, Math.max(1, Math.ceil(rem / (PREROLL_S / 3))));
+        const frac = (rem % (PREROLL_S / 3)) / (PREROLL_S / 3);
+        ctx.save();
+        ctx.translate(g.w / 2, g.h * 0.42);
+        const scale = 1.0 + frac * 0.25;
+        ctx.scale(scale, scale);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = THEME.accent;
+        ctx.font = "900 72px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillText(String(countNum), 0, 0);
+        ctx.restore();
+      }
+
       // Combo readout (off-highway right rail on wide screens; subtle watermark on narrow screens)
       if (state.combo >= 2 && state.mode === "playing") {
         const wideEnough = g.w - (g.left + g.hw) >= 140;
@@ -1422,10 +1448,10 @@
       document.getElementById("chkAutoplay").addEventListener("change", (e) => { state.autoplay = e.target.checked; });
       document.getElementById("chkVisualizer").addEventListener("change", (e) => { state.visualizer = e.target.checked; });
 
-      document.getElementById("btnPlay").addEventListener("click", () => { resetRun(0); startPlayback(0); });
+      document.getElementById("btnPlay").addEventListener("click", () => { resetRun(0); startPlayback(0, true); });
       document.getElementById("btnPause").addEventListener("click", togglePause);
-      document.getElementById("btnRestart").addEventListener("click", () => { resetRun(0); startPlayback(0); });
-      document.getElementById("btnReplay").addEventListener("click", () => { resetRun(0); startPlayback(0); });
+      document.getElementById("btnRestart").addEventListener("click", () => { resetRun(0); startPlayback(0, true); });
+      document.getElementById("btnReplay").addEventListener("click", () => { resetRun(0); startPlayback(0, true); });
       document.getElementById("btnBackMenu").addEventListener("click", () => {
         stopAudioSource();
         state.mode = "menu";
@@ -1513,7 +1539,7 @@
           if (!document.getElementById("btnPlay").disabled) {
             e.preventDefault();
             resetRun(0);
-            startPlayback(0);
+            startPlayback(0, true);
           }
           return;
         }
@@ -1530,7 +1556,7 @@
         if (e.code === "KeyR" && (state.mode === "playing" || state.mode === "paused")) {
           e.preventDefault();
           resetRun(0);
-          startPlayback(0);
+          startPlayback(0, true);
           return;
         }
         if (keyConfig.map.has(e.code)) {

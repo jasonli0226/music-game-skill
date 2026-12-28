@@ -63,6 +63,14 @@
 
 In-game shortcuts: `Space`/`Enter` start, `Esc` pause, `R` restart. Click any keycap on the start menu to rebind lanes (saved in `localStorage`) or click **Reset Keys** to restore defaults. Touch/mouse taps on lanes also work.
 
+## Scoring & Timing Economy
+
+- **Pre-roll countdown:** Starting from the beginning (`PLAY` or `Restart`) runs a `1.5s` visual countdown (`3 → 2 → 1`) while opening bar-one notes scroll cleanly from the top of the highway.
+- **Hit windows:** `PERFECT` (`±45 ms`, 300 pts, 100% acc), `GREAT` (`±90 ms`, 200 pts, 75% acc), `GOOD` (`±135 ms`, 100 pts, 50% acc), `MISS` (`>165 ms`, 0 pts, resets combo).
+- **Combo multiplier:** Scales `+0.25x` every 15 combo up to `3.0x` on tap/head judgements.
+- **Hold notes:** Head judgement uses the standard hit windows above. While held, awards `+35` tick points every `0.12s` and a `+150` completion bonus (with a `0.14s × playbackRate` release grace window). Releasing early triggers `HOLD BREAK` (resets combo and applies a scaled health penalty without double-counting tap accuracy).
+- **Difficulty star rating (`★ 1.0–10.0`):** Combines average and 90th-percentile 4-second peak density weighted for chords and hold durations.
+
 ## Troubleshooting
 
 - **`yt-dlp is not installed`**: Install with `brew install yt-dlp`, `uv tool install yt-dlp`, or `pip install yt-dlp` (plus `ffmpeg`), or use `--file` with a local MP3/WAV.
