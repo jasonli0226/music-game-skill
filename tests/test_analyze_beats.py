@@ -192,6 +192,82 @@ class TestAnalyzeBeats(unittest.TestCase):
             self.assertEqual(chart["engine"], "librosa")
             self.assertGreater(chart["difficulties"]["normal"]["noteCount"], 4)
 
+    def test_silent_and_flat_drone_tracks_produce_no_fake_notes(self) -> None:
+        sr = 22050
+        duration_s = 6.0
+        n = int(sr * duration_s)
+        with tempfile.TemporaryDirectory() as tmp:
+            silent_wav = Path(tmp) / "silent.wav"
+            with wave.open(str(silent_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(np.zeros(n, dtype=np.int16).tobytes())
+            silent_chart = analyze_beats.analyze_audio_to_beatmap(audio_path=silent_wav, lanes=4, engine="numpy")
+            self.assertEqual(silent_chart["difficulties"]["insane"]["noteCount"], 0)
+
+            # Pure quiet sine drone with no transients should not emit random notes
+            drone_wav = Path(tmp) / "drone.wav"
+            t = np.arange(n, dtype=np.float32) / sr
+            drone = (0.04 * np.sin(2.0 * np.pi * 220.0 * t) * 32767.0).astype(np.int16)
+            with wave.open(str(drone_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(drone.tobytes())
+            drone_chart = analyze_beats.analyze_audio_to_beatmap(audio_path=drone_wav, lanes=4, engine="numpy")
+            self.assertLessEqual(drone_chart["difficulties"]["normal"]["noteCount"], 2)
+
+    def test_section_aware_density_favors_loud_drop_over_quiet_breakdown(self) -> None:
+        sr = 22050
+        duration_s = 16.0
+        n = int(sr * duration_s)
+        signal = np.zeros(n, dtype=np.float32)
+        beat_period = 0.5  # 120 BPM
+        idx = 0
+        while idx * beat_period < duration_s - 0.5:
+            bt = idx * beat_period
+            start = int(bt * sr)
+            # Quiet breakdown in first half (0..8s), loud drop in second half (8..16s)
+            amp = 0.22 if bt < 8.0 else 0.92
+            k_len = min(int(0.14 * sr), n - start)
+            kt = np.arange(k_len, dtype=np.float32) / sr
+            signal[start : start + k_len] += amp * np.sin(2.0 * np.pi * 140.0 * kt) * np.exp(-kt * 18.0)
+            half = int((bt + 0.25) * sr)
+            if half < n - int(0.06 * sr):
+                h_len = int(0.05 * sr)
+                ht = np.arange(h_len, dtype=np.float32) / sr
+                signal[half : half + h_len] += (amp * 0.7) * np.sin(2.0 * np.pi * 2400.0 * ht) * np.exp(-ht * 35.0)
+            idx += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "dynamics.wav"
+            pcm = (np.clip(signal, -1.0, 1.0) * 32767.0).astype(np.int16)
+            with wave.open(str(wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+
+            chart = analyze_beats.analyze_audio_to_beatmap(audio_path=wav, lanes=4, engine="numpy")
+            notes = chart["difficulties"]["normal"]["notes"]
+            quiet_notes = [x for x in notes if 1.5 <= x["t"] < 8.0]
+            drop_notes = [x for x in notes if 8.0 <= x["t"] < 14.5]
+            self.assertGreater(
+                len(drop_notes),
+                len(quiet_notes),
+                f"Expected more notes in loud drop ({len(drop_notes)}) than quiet breakdown ({len(quiet_notes)})",
+            )
+
+    def test_rolling_band_baseline_tracks_local_energy(self) -> None:
+        # 200 frames: first 100 quiet (1.0), last 100 loud (10.0)
+        series = np.concatenate([np.full(100, 1.0, dtype=np.float64), np.full(100, 10.0, dtype=np.float64)])
+        baseline = analyze_beats._compute_rolling_baseline(series, window_frames=21)
+        self.assertEqual(len(baseline), 200)
+        # Local baseline in quiet region should stay much lower than in loud region
+        self.assertLess(float(baseline[25]), 3.0)
+        self.assertGreater(float(baseline[175]), 7.0)
+
 
 if __name__ == "__main__":
     unittest.main()
