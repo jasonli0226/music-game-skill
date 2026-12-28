@@ -86,7 +86,7 @@ Usage:
   music-game-skill check
 
 Cross-agent install via skills CLI:
-  npx skills add <owner>/music-game-skill
+  npx skills add jasonli0226/music-game-skill
 `);
 }
 

@@ -2,8 +2,17 @@
   "name": "music-game-skill",
   "version": "0.1.0",
   "description": "Cross-agent skill that turns any song into a playable self-contained HTML keyboard rhythm game.",
+  "author": "Jason Li <https://github.com/jasonli0226>",
   "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jasonli0226/music-game-skill.git"
+  },
+  "homepage": "https://github.com/jasonli0226/music-game-skill#readme",
+  "bugs": {
+    "url": "https://github.com/jasonli0226/music-game-skill/issues"
+  },
   "bin": {
     "music-game-skill": "./bin/cli.js"
   },
